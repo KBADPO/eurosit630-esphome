@@ -1,0 +1,20 @@
+# Секрети — не комітити (містить ключі API та паролі)
+ESPHome/secrets.yaml
+
+# Довідкова копія оригинального проєкту — клон публічного репозиторію
+# KBADPO/ESP32_Boiler_Control (оновлюється окремо через git pull)
+Arduino/ESP32_Boiler_Control/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-*/
+
+# Артефакти збірки ESPHome
+build/
+.esphome/
+
+# Системні файли Windows
+Thumbs.db
+desktop.ini
