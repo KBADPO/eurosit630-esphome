@@ -3,15 +3,16 @@
 # Вся логіка на ESP32; Home Assistant — лише налаштування та моніторинг.
 # Зміни v3 (деталі — у REVIEW_kotol.md та його висновку в кінці файлу):
 #   - reboot_timeout: 0s для api/wifi (без ребутів без HA — автономність)
-#   - керування циклом в interval: 1min з внутрішнім лічильником хвилин
-#     (регулювання триває навіть без інтернету/SNTP)
+#   - керування циклом в interval: 10s з дедуплікацією хвилини (без пропуску
+#     хвилини через аліасинг) та автономним відліком без інтернету/SNTP
 #   - задана температура НЕ змінюється годинним зміщенням (zad_shift)
 #   - зміни позиції через number.set -> control() -> publish + save
-#   - restore_value для temp_zad і valve_position + preferences (записи
-#     лише при зміні, батч 5 хв) — клапан не розсинхронізується після блекауту
+#   - restore_value для temp_zad, valve_position і mode_select + preferences
+#     (записи лише при зміні, батч 5 хв) — без розсинхронізації після блекауту
 #   - серво-рух у script mode: restart + servo.detach (без race condition)
-#   - index: 0/1/2 замість плейсхолдер-адрес (компілюється з першого раза)
-#   - resolution: кімната/вода 12, гази 9; NaN-захисти
+#   - дві окремі шини 1-Wire: GPIO6 (котел: вода + гази) та GPIO7 (кімната)
+#   - index замість плейсхолдер-адрес (компілюється з першого раза)
+#   - resolution: кімната/вода 12, гази 9; трипровідне живлення 3V3; NaN-захисти
 #   - binary_sensor "Пальник" без update_interval; switch живлення internal
 # =====================================================================
 
@@ -19,6 +20,7 @@ esphome:
   name: kotol
   friendly_name: Котел            # назва пристрою в Home Assistant
   on_boot:
+    priority: 700.0               # після відновлення TemplateNumber (800), до старту interval (600)
     then:
       - lambda: |-
           // Синхронізація стану серво з відновленою позицією клапана,
@@ -26,14 +28,17 @@ esphome:
           // не збігається з відновленим valve_position).
           float st = id(valve_position).state;
           if (std::isnan(st)) st = 1.0f;
-          id(last_sent_position) = (int) lroundf(st);
-          id(valve_position_target) = id(last_sent_position);
+          int pos = (int) lroundf(st);
+          if (pos < 1) pos = 1;
+          if (pos > 21) pos = 21;
+          id(last_sent_position) = pos;
+          id(valve_position_target) = pos;
 
 esp32:
   # ESP32-C3 SuperMini. Перевірено: nologo_esp32c3_super_mini є в списку
   # дошок ESPHome (BOARDS, "Nologo ESP32C3 SuperMini", варіант ESP32-C3).
   # Якщо ваша версія ESPHome старіша і видає "Unknown board" —
-  # розкоментуйте запасний варіант нижче. Для ESP32-WROOM-32: esp32dev + піни 16/17/23.
+  # розкоментуйте запасний варіант нижче. Для ESP32-WROOM-32: esp32dev + піни 16/17/23/22.
   board: nologo_esp32c3_super_mini
   # board: esp32-c3-devkitm-1
   # Якщо прошивка не запускається — додайте flash_size: 4MB
@@ -73,8 +78,8 @@ preferences:
 
 # =====================================================================
 # Час (SNTP). Europe/Kyiv з автоматичним літнім часом.
-# УВАГА: цикл регулювання НЕ залежить від this блока — він живе в
-# interval: 1min нижче і працює навіть без валідного часу.
+# УВАГА: цикл регулювання НЕ залежить від цього блока — він живе в
+# interval: 10s нижче і працює навіть без валідного часу.
 # =====================================================================
 time:
   - platform: sntp
@@ -112,6 +117,9 @@ globals:
   - id: minute_counter            # внутрішній лічильник хвилин (автономність без SNTP)
     type: int
     initial_value: '0'
+  - id: offline_ticks             # сублічильник 10-секундних тіків (6 тіків = 1 хв без SNTP)
+    type: int
+    initial_value: '0'
   - id: last_control_minute       # дедуплікація: ця хвилина вже оброблена
     type: int
     initial_value: '-1'
@@ -126,26 +134,35 @@ globals:
     initial_value: 'false'
 
 # =====================================================================
-# Шина 1-Wire: три DS18B20 (вода, кімната, гази)
-# Порада (ревія 4.1): для ДОВГОГО кабеля (>5 м) кімнатного датчика
-# надійніше окрема шина на GPIO7 (підтяжка 2.2-3.3 кОм), а короткі
-# датчики води/газів лишити на GPIO6 (4.7 кОм).
+# Дві окремі шини 1-Wire (ревія 4.1):
+#   - GPIO6 (ds_bus): короткі датчики на котлі (вода + відхідні гази),
+#     підтяжка 4.7 кОм до 3V3;
+#   - GPIO7 (ds_bus_room): виносний датчик кімнати на довгому кабелі,
+#     окрема підтяжка 2.2-3.3 кОм (до 5 м — 4.7 кОм) до 3V3.
+# Ізоляція довгого кабелю захищає шину котла від ємності лінії та завад.
+# УВАГА: усі три DS18B20 підключати за ТРИПРОВІДНОЮ схемою (VDD -> 3V3),
+# не за паразитною (газ опитується кожні 2 с паралельно з конверсією 750 мс).
 # =====================================================================
 one_wire:
   - platform: gpio
     pin: GPIO6
     id: ds_bus
+  - platform: gpio
+    pin: GPIO7
+    id: ds_bus_room
 
 # =====================================================================
 # Датчики температури DS18B20
-# Перша прошивка — з index: (порядок на шині). Потім ЗАМІНИТИ на реальні
-# address: з логу "Found devices" (розділ 6 плану). УВАГА (ревія 1.2):
+# Перша прошивка — з index: (порядок на шині). На шині кімнати (ds_bus_room)
+# датчик один, тому index: 0 однозначний завжди; на шині котла (ds_bus) два
+# датчики (index: 0 та index: 1) — після першої прошивки ЗАМІНИТИ їх на
+# реальні address: з логу "Found devices" (розділ 6 плану). УВАГА (ревія 1.2):
 # ESPHome зберігає 1-Wire адресу як uint64 little-endian — код сімейства
 # 0x28 є МОЛОДШИМ байтом, тобто реальні адреси ЗАКІНЧУЮТЬСЯ на "28"
 # (напр. 0xfd0300a27976f028), а не починаються з 0x28...
 # =====================================================================
 sensor:
-  # Температура води в контурі котла (аналог ds18b20_water)
+  # Температура води в контурі котла (аналог ds18b20_water) — шина котла GPIO6
   - platform: dallas_temp
     one_wire_id: ds_bus
     index: 0                      # ← ЗАМІНИТИ на address: 0x....28 після першої прошивки
@@ -153,10 +170,10 @@ sensor:
     resolution: 12                # 0.0625 °C (конверсія ~750 мс — вкладається в 10 с)
     update_interval: 10s
 
-  # Температура кімнати (аналог temp_room з плати Room через ESP-NOW — тепер локальний)
+  # Температура кімнати (тепер окрема шина GPIO7)
   - platform: dallas_temp
-    one_wire_id: ds_bus
-    index: 1                      # ← ЗАМІНИТИ на address: 0x....28
+    one_wire_id: ds_bus_room
+    index: 0                      # єдиний датчик на GPIO7 (за бажанням замінити на address: 0x....28)
     name: "Температура кімнати"
     id: temp_room_sensor
     resolution: 12                # крок 0.0625 °C: пороги 0.125/0.25 Situation() працюють
@@ -173,10 +190,10 @@ sensor:
             id(temp_room_old) = x;
           }
 
-  # Температура відхідних газів (аналог ds18b20_gas) — опитування кожні 2 с
+  # Температура відхідних газів (аналог ds18b20_gas) — шина котла GPIO6, кожні 2 с
   - platform: dallas_temp
     one_wire_id: ds_bus
-    index: 2                      # ← ЗАМІНИТИ на address: 0x....28
+    index: 1                      # ← ЗАМІНИТИ на address: 0x....28 після першої прошивки
     name: "Температура відхідних газів"
     resolution: 9                 # крок 0.5 °C як в оригиналі Arduino — менше
                                   # дребезгу бітового АЦП на сталій температурі (ревія 3.2)
@@ -215,7 +232,7 @@ sensor:
     update_interval: 30s
     lambda: |-
       float room = id(temp_room_sensor).state;
-      if (std::isnan(room)) return NAN;
+      if (std::isnan(room) || id(flag_temp_room_old)) return NAN;
       return room - id(temp_room_old);
 
 # =====================================================================
@@ -233,9 +250,9 @@ binary_sensor:
 
 # =====================================================================
 # Сутності налаштування
-# restore_value: temp_zad + valve_position — дозволений користувачем запис
-# у flash ЩОЛИВИЙ: pref_.save() викликається ЛИШЕ в control() (тобто при
-# зміні значення), а preferences батчує записи (5 хв). Решта — RAM.
+# restore_value: temp_zad, valve_position та mode_select — ощадливий запис
+# у flash: pref_.save() викликається ЛИШЕ в control() (тобто при зміні
+# значення), а preferences батчує записи (5 хв). Решта — RAM.
 # =====================================================================
 number:
   # Задана температура кімнати (аналог temp_zad, дефолт 24.0)
@@ -293,6 +310,7 @@ select:
       - "Авто ±1.0°"
     initial_option: "Авто"
     optimistic: true
+    restore_value: true           # зберігає «Ручний» або «Авто ±X°» після блекауту
 
   # Цикл регулювання (аналог time_min_control, хвилини)
   - platform: template
@@ -366,13 +384,15 @@ script:
 
 interval:
   # ===================================================================
-  # Цикл регулювання: щохвилини.
-  # Автономність (ревія 2.1): хвилину брати з реального часу (SNTP),
-  # якщо він валідний, інакше — з внутрішнього лічильника від останньої
-  # синхронізації. Регулювання триває без інтернету; від SNTP залежить
-  # лише годинне зміщення (zad_shift).
+  # Цикл регулювання: опитування кожні 10 с з дедуплікацією хвилини.
+  # Чому 10 с замість 1 хв: при кроці рівно 60 000 мс мікро-дрейф таймера
+  # на межі :00 секунди міг перескочити з 12:29:59.999 у 12:31:00.001,
+  # пропустивши хвилину регулювання 12:30. Із кроком 10 с кожна реальна
+  # хвилина SNTP гарантовано ловиться один раз у перші 10 с після :00.
+  # Без інтернету/SNTP (ревія 2.1) кожні 6 тіків (60 с) збільшується
+  # внутрішній лічильник minute_counter — регулювання триває автономно.
   # ===================================================================
-  - interval: 1min
+  - interval: 10s
     then:
       - lambda: |-
           auto now = id(sntp_time).now();
@@ -381,7 +401,10 @@ interval:
           if (time_ok) {
             min_in_day = 60 * now.hour + now.minute;
             id(minute_counter) = min_in_day;     // синхронізація внутрішнього лічильника
+            id(offline_ticks) = 0;               // скидання сублічильника 10-секундних тіків
           } else {
+            if (++id(offline_ticks) < 6) return; // 6 * 10 с = 1 хв автономного відліку
+            id(offline_ticks) = 0;
             min_in_day = ++id(minute_counter);   // відлік хвилин від останньої синхронізації/старту
           }
           if (min_in_day == id(last_control_minute)) return;  // цю хвилину вже оброблено
@@ -397,19 +420,20 @@ interval:
           // --- Годинне зміщення заданої температури (ревія 3.4) ---
           // temp_zad НЕ змінюється: ефективна задана = temp_zad + zad_shift.
           // Немає накопичувального дрейфу при блекаутах, переходах на літній час
-          // та перемиканнях режиму; hour_down == hour_up -> зміщення не
-          // застосовується (захист від колізії годин).
+          // та перемиканнях режиму; h_down == h_up -> зміщення не застосовується
+          // (захист від колізії годин). Локальні імена h_down/h_up не затінюють
+          // глобальні вказівники сутностей hour_down/hour_up у згенерованому C++.
           float shift = 0.0f;
           if (time_ok && (mode == 2 || mode == 3)) {
-            int hour_down = (int) id(hour_down).state;
-            int hour_up = (int) id(hour_up).state;
-            if (hour_down != hour_up) {
+            int h_down = (int) lroundf(id(hour_down).state);
+            int h_up = (int) lroundf(id(hour_up).state);
+            if (h_down != h_up) {
               int hours = now.hour;
               float delta = (mode == 2) ? 0.5f : 1.0f;
-              // Від hour_down (включно) до hour_up (не включно), з обходом півночі
-              bool in_range = (hour_down <= hour_up)
-                              ? (hours >= hour_down && hours < hour_up)
-                              : (hours >= hour_down || hours < hour_up);
+              // Від h_down (включно) до h_up (не включно), з обходом півночі
+              bool in_range = (h_down <= h_up)
+                              ? (hours >= h_down && hours < h_up)
+                              : (hours >= h_down || hours < h_up);
               if (in_range) shift = -delta;
             }
           }
@@ -418,31 +442,36 @@ interval:
           // --- Цикл регулювання ---
           // Аналог: 2_Boiler_Loop.ino:74-94 + Situation() з
           // 0_Boiler_Function.ino:142-150 + dif/trend з 3_Boiler_ESP_Now.ino:19-21.
-          // У ручному режимі (0) регулювання пропускається повністю.
-          if (mode != 0 && min_in_day % cycle == 0) {
+          // У ручному режимі (0) клапан НЕ рухається, але база тренду temp_room_old
+          // оновлюється щоциклу (як у 2_Boiler_Loop.ino:78), щоб після переходу
+          // Ручний -> Авто перший цикл мав свіжий тренд за останній період.
+          if (min_in_day % cycle == 0) {
             float room = id(temp_room_sensor).state;
             float cur = id(valve_position).state;
             if (std::isnan(cur)) cur = 1.0f;
             float zad = id(temp_zad).state + id(zad_shift);
             // Явна перевірка валідності (ревія 3.3): без даних кроку немає
-            if (!std::isnan(room) && !std::isnan(zad) && !id(flag_temp_room_old)) {
-              float dif = room - zad;
-              float trend = room - id(temp_room_old);
-              int step = 0;
-              if      (dif > 0.25   && trend > -0.125) step = -4;
-              else if (dif < -0.25  && trend <  0.125) step =  4;
-              else if (dif > 0.125  && trend >= 0.0)   step = -2;
-              else if (dif < -0.125 && trend <= 0.0)   step =  2;
-              if (step != 0) {
-                int pos = (int) cur + step;
-                if (pos > 21) pos = 21;   // в оригиналу: string_extreme "➕"
-                if (pos < 1) pos = 1;     // в оригиналу: string_extreme "➖"
-                if (pos != (int) cur) {
-                  // Зміст застосовується дією number.set нижче: вона викликає
-                  // control() -> publish_state + pref_.save() (запис у flash).
-                  // Пряма publish_state з лямбди НЕ зберігалася б у NVS!
-                  id(valve_position_target) = pos;
-                  id(valve_position_dirty) = true;
+            if (!std::isnan(room) && !id(flag_temp_room_old)) {
+              if (mode != 0 && !std::isnan(zad)) {
+                float dif = room - zad;
+                float trend = room - id(temp_room_old);
+                int step = 0;
+                if      (dif > 0.25   && trend > -0.125) step = -4;
+                else if (dif < -0.25  && trend <  0.125) step =  4;
+                else if (dif > 0.125  && trend >= 0.0)   step = -2;
+                else if (dif < -0.125 && trend <= 0.0)   step =  2;
+                if (step != 0) {
+                  int cur_pos = (int) lroundf(cur);
+                  int pos = cur_pos + step;
+                  if (pos > 21) pos = 21;   // в оригиналу: string_extreme "➕"
+                  if (pos < 1) pos = 1;     // в оригиналу: string_extreme "➖"
+                  if (pos != cur_pos) {
+                    // Зміна застосовується дією number.set нижче: вона викликає
+                    // control() -> publish_state + pref_.save() (запис у flash).
+                    // Пряма publish_state з лямбди НЕ зберігалася б у NVS!
+                    id(valve_position_target) = pos;
+                    id(valve_position_dirty) = true;
+                  }
                 }
               }
               // База для тренду оновлюється ПІСЛЯ розрахунку (порядок важливий!)
@@ -458,9 +487,10 @@ interval:
           then:
             # number.set -> NumberCall -> control() -> publish + save у flash.
             # number.set клампує значення до діапазону ентиті (1..21).
+            # УВАГА: valve_position_target — int global, без .state!
             - number.set:
                 id: valve_position
-                value: !lambda return (float) id(valve_position_target).state;
+                value: !lambda return (float) id(valve_position_target);
 
   # ===================================================================
   # Синхронізація серво: кожні 500 мс + запуск script servo_move
