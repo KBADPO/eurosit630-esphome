@@ -7,8 +7,10 @@
 #     хвилини через аліасинг) та автономним відліком без інтернету/SNTP
 #   - задана температура НЕ змінюється годинним зміщенням (zad_shift)
 #   - зміни позиції через number.set -> control() -> publish + save
-#   - restore_value для temp_zad, valve_position і mode_select + preferences
+#   - restore_value для всіх 6 налаштувань + mode: box + preferences
 #     (записи лише при зміні, батч 5 хв) — без розсинхронізації після блекауту
+#   - усі 24 робочі позиції 0..23 із Servo ESP32.xlsx (шкала 0 та 1.00..6.50,
+#     імпульси 2500..571 мкс, межі серво 2.5%..12.5%) + сенсор шкали ручки
 #   - серво-рух у script mode: restart + servo.detach (без race condition)
 #   - дві окремі шини 1-Wire: GPIO6 (котел: вода + гази) та GPIO7 (кімната)
 #   - index замість плейсхолдер-адрес (компілюється з першого раза)
@@ -29,8 +31,8 @@ esphome:
           float st = id(valve_position).state;
           if (std::isnan(st)) st = 1.0f;
           int pos = (int) lroundf(st);
-          if (pos < 1) pos = 1;
-          if (pos > 21) pos = 21;
+          if (pos < 0) pos = 0;
+          if (pos > 23) pos = 23;
           id(last_sent_position) = pos;
           id(valve_position_target) = pos;
 
@@ -235,6 +237,22 @@ sensor:
       if (std::isnan(room) || id(flag_temp_room_old)) return NAN;
       return room - id(temp_room_old);
 
+  - platform: template
+    name: "Шкала клапана"
+    icon: mdi:dial
+    accuracy_decimals: 2
+    update_interval: 5s
+    lambda: |-
+      float st = id(valve_position).state;
+      if (std::isnan(st)) return NAN;
+      int pos = (int) lroundf(st);
+      if (pos < 0) pos = 0;
+      if (pos > 23) pos = 23;
+      // За Servo ESP32.xlsx: індекс 0 -> положення 0 (>90° нижче 1, запальник),
+      // індекси 1..23 -> поділки 1.00..6.50 з кроком 0.25 (клапан має шкалу до 7)
+      if (pos == 0) return 0.0f;
+      return pos / 4.0f + 0.75f;
+
 # =====================================================================
 # Стан пальника (аналог string_gas_state: "🔥" = горить, "☁" = не горить)
 # БЕЗ update_interval (ревія 1.1): template binary_sensor не є
@@ -249,10 +267,9 @@ binary_sensor:
       return id(gas_burning);
 
 # =====================================================================
-# Сутності налаштування
-# restore_value: temp_zad, valve_position та mode_select — ощадливий запис
-# у flash: pref_.save() викликається ЛИШЕ в control() (тобто при зміні
-# значення), а preferences батчує записи (5 хв). Решта — RAM.
+# Сутності налаштування (усі з restore_value: true, числа з mode: box)
+# Ощадливий запис у flash: pref_.save() викликається ЛИШЕ в control()
+# (тобто при зміні значення), а preferences батчує записи (5 хв).
 # =====================================================================
 number:
   # Задана температура кімнати (аналог temp_zad, дефолт 24.0)
@@ -264,17 +281,19 @@ number:
     max_value: 30.0
     step: 0.1
     initial_value: 24.0
+    mode: box
     optimistic: true
     restore_value: true           # переживає блекаут/ребут ESP32
 
-  # Позиція клапана (аналог position_int: 1..21, таблиця з 24 імпульсів)
+  # Позиція клапана (усі 24 робочі позиції 0..23 із таблиці Servo ESP32.xlsx)
   - platform: template
     name: "Позиція клапана"
     id: valve_position
-    min_value: 1
-    max_value: 21
+    min_value: 0
+    max_value: 23
     step: 1
     initial_value: 1
+    mode: box
     optimistic: true
     restore_value: true           # без розсинхронізації після моргання світла (ревія 2.2)
 
@@ -286,7 +305,9 @@ number:
     max_value: 23
     step: 1
     initial_value: 9
+    mode: box
     optimistic: true
+    restore_value: true
 
   # Година підвищення температури (аналог hour_up)
   - platform: template
@@ -296,7 +317,9 @@ number:
     max_value: 23
     step: 1
     initial_value: 21
+    mode: box
     optimistic: true
+    restore_value: true
 
 select:
   # Режим регулювання (аналог control_mode 0..3)
@@ -322,6 +345,7 @@ select:
       - "60 хв"
     initial_option: "30 хв"
     optimistic: true
+    restore_value: true
 
 # =====================================================================
 # Серво + ключ живлення
@@ -344,9 +368,13 @@ output:
 servo:
   - output: servo_pwm
     id: main_servo
-    # min_level/idle_level/max_level — дефолтні (0.03/0.075/0.12)
-    # = 600/1500/2400 мкс. restore вимкнено за замовчуванням:
-    # при старті імпульсів немає (як в оригиналу).
+    # Розширені межі ШІМ 500..2500 мкс (2.5% / 7.5% / 12.5% при 50 Гц),
+    # щоб крайні позиції з Servo ESP32.xlsx (0 = 2500 мкс та 23 = 571 мкс)
+    # не обрізалися дефолтними межами ESPHome (600..2400 мкс).
+    # restore вимкнено за замовчуванням: при старті імпульсів немає.
+    min_level: 2.5%
+    idle_level: 7.5%
+    max_level: 12.5%
 
 switch:
   # Ключ живлення серво (аналог SERVO_VCC: інверсія — GPIO LOW = живлення УВІМК)
@@ -463,8 +491,8 @@ interval:
                 if (step != 0) {
                   int cur_pos = (int) lroundf(cur);
                   int pos = cur_pos + step;
-                  if (pos > 21) pos = 21;   // в оригиналу: string_extreme "➕"
-                  if (pos < 1) pos = 1;     // в оригиналу: string_extreme "➖"
+                  if (pos > 23) pos = 23;   // макс. робоче положення з xlsx (6.50, до поділки 7)
+                  if (pos < 0) pos = 0;     // мін. робоче положення з xlsx (0, >90° нижче 1)
                   if (pos != cur_pos) {
                     // Зміна застосовується дією number.set нижче: вона викликає
                     // control() -> publish_state + pref_.save() (запис у flash).
@@ -486,7 +514,7 @@ interval:
               return true;
           then:
             # number.set -> NumberCall -> control() -> publish + save у flash.
-            # number.set клампує значення до діапазону ентиті (1..21).
+            # number.set клампує значення до діапазону ентиті (0..23).
             # УВАГА: valve_position_target — int global, без .state!
             - number.set:
                 id: valve_position
@@ -504,20 +532,21 @@ interval:
           float st = id(valve_position).state;
           if (std::isnan(st)) return;
           int pos = (int) lroundf(st);
-          if (pos < 1) pos = 1;
-          if (pos > 21) pos = 21;
+          if (pos < 0) pos = 0;
+          if (pos > 23) pos = 23;
           if (pos == id(last_sent_position)) return;
           id(last_sent_position) = pos;
-          // Таблиця імпульсів з 0_Boiler_Function.ino (24 значення;
-          // робочі позиції 1..21 = 1775..675 мкс; межі servo 600..2400 мкс)
-          static const int us_table[24] = {
-            2500, 1775, 1717, 1658, 1599, 1540, 1482, 1423,
-            1372, 1321, 1263, 1205, 1148, 1090, 1034,  977,
-             925,  873,  824,  775,  725,  675,  623,  571
+          // Таблиця імпульсів із Servo ESP32.xlsx (усі 24 робочі позиції 0..23:
+          // 0 = 2500 мкс [нижче 1], 1..23 = поділки 1.00..6.50 [1775..571 мкс];
+          // межі servo 500..2500 мкс = 2.5%..12.5% при 50 Гц)
+          static const float us_table[24] = {
+            2500.0f, 1775.0f, 1716.5f, 1658.0f, 1599.0f, 1540.0f, 1481.5f, 1423.0f,
+            1372.0f, 1321.0f, 1263.0f, 1205.0f, 1147.5f, 1090.0f, 1033.5f,  977.0f,
+             925.0f,  873.0f,  824.0f,  775.0f,  725.0f,  675.0f,  623.0f,  571.0f
           };
-          int us = us_table[pos];
-          // мкс -> рівень (-1..1): idle 1500 мкс, 900 мкс на одиницю рівня
-          float level = (us >= 1500) ? (us - 1500) / 900.0f : -(1500 - us) / 900.0f;
+          float us = us_table[pos];
+          // мкс -> рівень (-1..1): idle 1500 мкс, півдіапазон 1000 мкс (500..2500 мкс)
+          float level = (us - 1500.0f) / 1000.0f;
           id(target_level) = level;
           id(move_pending) = true;
       - if:
