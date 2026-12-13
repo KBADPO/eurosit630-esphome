@@ -15,6 +15,15 @@ __pycache__/
 build/
 .esphome/
 
+# Локальні інструкції ШІ-агентів, лінтери та робочі чернетки міграції
+AGENTS.md
+CLAUDE.md
+.yamllint
+tools/
+ESPHome/kotol_fixed.yaml
+ESPHome/PLAN_migration_ESPHome.md
+ESPHome/REVIEW_kotol.md
+
 # Системні файли Windows
 Thumbs.db
 desktop.ini

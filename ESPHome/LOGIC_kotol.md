@@ -1,11 +1,10 @@
 # Опис логіки `kotol.yaml` (v3) — регулятор котла EUROSIT Sit 630
 
 **Файл конфігурації:** [kotol.yaml](kotol.yaml)
-**План міграції:** [PLAN_migration_ESPHome.md](PLAN_migration_ESPHome.md)
-**Ревія та її виправлення:** [REVIEW_kotol.md](REVIEW_kotol.md)
-**Версія:** v3 (2026-12-12) — валідовано `esphome config` ESPHome 2026.11.3: «Configuration is valid!»
+**Шаблон секретів:** [secrets.yaml.example](secrets.yaml.example)
+**Версія:** v3 (2026-12-13) — валідовано `esphome config` та `esphome compile` (ESPHome 2026.11.3, ESP-IDF 5.5.6)
 
-Цей документ описує ВСЮ логіку роботи конфігурації v3 одним файлом: від датчиків до сервоклапана, з таймингами, формулами та крайніми випадками. Нумерація «ревія X.Y» посилається на REVIEW_kotol.md.
+Цей документ описує всю логіку роботи конфігурації одним файлом: від датчиків до сервоклапана, з таймингами, формулами та крайніми випадками.
 
 ---
 
