@@ -1,4 +1,4 @@
-# Аудит проєкту міграції регулятора EVROSIT 630 з Arduino на ESPHome
+# Аудит проєкту міграції регулятора EUROSIT 630 з Arduino на ESPHome
 
 **Дата перевірки:** 2026-12-12  
 **Перевірені файли:** `ESPHome/kotol.yaml`, `ESPHome/LOGIC_kotol.md`, `ESPHome/PLAN_migration_ESPHome.md`, `ESPHome/secrets.yaml.example` у порівнянні з оригінальним проєктом `Arduino/ESP32_Boiler_Control` (`ESP32_Boiler`, `ESP32_Room`, `Diagram_1.png`, `Servo ESP32.xlsx`).

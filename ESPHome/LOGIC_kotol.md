@@ -1,4 +1,4 @@
-# Опис логіки `kotol.yaml` (v3) — регулятор котла EVROSIT Sit 630
+# Опис логіки `kotol.yaml` (v3) — регулятор котла EUROSIT Sit 630
 
 **Файл конфігурації:** [kotol.yaml](kotol.yaml)
 **План міграції:** [PLAN_migration_ESPHome.md](PLAN_migration_ESPHome.md)

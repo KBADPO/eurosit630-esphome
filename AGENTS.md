@@ -1,4 +1,4 @@
-# Проєкт: регулятор котла EVROSIT Sit 630 (міграція Arduino → ESPHome)
+# Проєкт: регулятор котла EUROSIT Sit 630 (міграція Arduino → ESPHome)
 
 Одна ESP32-C3 SuperMini + ESPHome; Home Assistant — лише налаштування та моніторинг.
 Уся логіка керування автономна на ESP32. Мова спілкування та документації — українська.
@@ -16,14 +16,22 @@
 | `ESPHome/kotol_fixed.yaml` | альтернативний варіант v2.1 (історичний, не чинний) |
 | `Arduino/ESP32_Boiler_Control/` | довідковий clone публічного репо KBADPO/ESP32_Boiler_Control — **не редагувати**, у git ignore |
 | `tools/check_text_glitches.py` | сканер текстових дефектів (CJK, змішані слова, таби в YAML, `#` в лямбдах) |
+| `tools/check_esphome_invariants.py` | перевірка інваріантів ESPHome (конфлікти GPIO, strapping-піни, адреси 1-Wire, `TemplateNumber`) |
+| `.yamllint` | правила форматування YAML для `yamllint` |
 
 ## Ланцюжок перевірки після будь-якої зміни .yaml / .md
 
-1. `C:\Users\kvadr\Basalt\.venv-esphome\Scripts\esphome.exe config ESPHome\kotol.yaml`
-   — очікувати код завершення 0 (перевіряти `$LASTEXITCODE`, не вивід).
+1. `C:\Users\kvadr\Basalt\.venv\Scripts\yamllint.exe ESPHome\kotol.yaml`
+   — очікувати код завершення 0.
 2. `C:\Users\kvadr\Basalt\.venv\Scripts\python.exe tools\check_text_glitches.py`
    — очікувати «Результат: чисто».
-3. `git status` → `git add` → `git commit` (консультуватися з користувачем перед push).
+3. `C:\Users\kvadr\Basalt\.venv\Scripts\python.exe tools\check_esphome_invariants.py ESPHome\kotol.yaml`
+   — очікувати «Інваріанти ESPHome: чисто.» та код завершення 0.
+4. `C:\Users\kvadr\Basalt\.venv-esphome\Scripts\esphome.exe config ESPHome\kotol.yaml`
+   — очікувати код завершення 0 (перевіряти `$LASTEXITCODE`, не вивід).
+5. `C:\Users\kvadr\Basalt\.venv-esphome\Scripts\esphome.exe compile ESPHome\kotol.yaml`
+   — після змін у `lambda:` (перевірка C++ компіляції).
+6. `git status` → `git add` → `git commit` (консультуватися з користувачем перед push).
 
 ## Машинні інструменти (деталі — у глобальному скілі `esphome-tools`)
 

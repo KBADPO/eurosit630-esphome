@@ -1,5 +1,5 @@
 # =====================================================================
-# Котел EVROSIT Sit 630 — ESPHome v3 (виправлено за REVIEW_kotol.md)
+# Котел EUROSIT Sit 630 — ESPHome v3 (виправлено за REVIEW_kotol.md)
 # Вся логіка на ESP32; Home Assistant — лише налаштування та моніторинг.
 # Зміни v3 (деталі — у REVIEW_kotol.md та його висновку в кінці файлу):
 #   - reboot_timeout: 0s для api/wifi (без ребутів без HA — автономність)

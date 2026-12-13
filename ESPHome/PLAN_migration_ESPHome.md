@@ -1,4 +1,4 @@
-# План міграції регулятора EVROSIT Sit 630 на ESPHome — v2
+# План міграції регулятора EUROSIT Sit 630 на ESPHome — v2
 
 **Дата:** 2026-12-11; оновлено 2026-12-12 (v3 — після ревії [REVIEW_kotol.md](REVIEW_kotol.md))
 **Джерело:** [Arduino/ESP32_Boiler_Control](../Arduino/ESP32_Boiler_Control/) (скетч `ESP32_Boiler`, GitHub: KBADPO/ESP32_Boiler_Control)
@@ -123,7 +123,7 @@ Arduino-проєкт зберігав налаштування в NVS (`Preferen
 
 ```yaml
 # =====================================================================
-# Котел EVROSIT Sit 630 — ESPHome v2
+# Котел EUROSIT Sit 630 — ESPHome v2
 # Вся логіка на ESP32; Home Assistant — лише налаштування та моніторинг.
 # =====================================================================
 
