@@ -3,8 +3,9 @@
 **[Українська](#українська)** | **[English](#english)**
 
 - **Головна конфігурація / Main config:** [kotel.yaml](kotel.yaml)
-- **Пакети ESPHome / ESPHome packages:** [sensors.yaml](packages/sensors.yaml), [servo.yaml](packages/servo.yaml), [pump.yaml](packages/pump.yaml), [control.yaml](packages/control.yaml), [display_ui.yaml](packages/display_ui.yaml)
+- **Пакети ESPHome / ESPHome packages:** [sensors.yaml](packages/sensors.yaml), [servo.yaml](packages/servo.yaml), [pump.yaml](packages/pump.yaml), [control.yaml](packages/control.yaml), [display_ui.yaml](packages/display_ui.yaml), [diagnostics.yaml](packages/diagnostics.yaml)
 - **Home Assistant Package:** [ha_kotel_sensors_package.yaml](ha_kotel_sensors_package.yaml)
+- **Home Assistant Dashboard:** [ha_kotel_dashboard.yaml](ha_kotel_dashboard.yaml)
 - **Таблиця серво / Servo table:** [servo_table.csv](servo_table.csv)
 - **Шрифт OLED / OLED font:** [fonts/roboto.ttf](fonts/roboto.ttf)
 - **Шаблон секретів / Secrets template:** [secrets.yaml.example](secrets.yaml.example)
@@ -25,6 +26,7 @@
 | `packages/pump.yaml` | `GPIO26` (Реле 2, насос ~230 В), засувка авто-увімкнення `> 35 °C`, `pump_mode`, `pump_switch`, `pump_on_temp` |
 | `packages/control.yaml` | `temp_zad`, режими, цикл `30/60/120/240 хв`, годинне зміщення `zad_shift`, тренд, погодозалежне випередження (Feed-forward) |
 | `packages/display_ui.yaml` | I2C (`GPIO21`/`22`), шрифти, OLED SSD1306 128×64 (`0x3C`), енкодер EC11 (`GPIO32`/`33`/`27`), стан-машина меню, сон OLED через 5 хв |
+| `packages/diagnostics.yaml` | Wi-Fi RSSI, IP, SSID, Uptime, версія ESPHome, кнопка рестарту, внутрішня телеметрія алгоритму (`entity_category: diagnostic`) |
 
 **Безпечна поведінка при подачі живлення (`on_boot`):**
 - режим встановлюється в **«Ручний»** (`mode_select`, `restore_value: false`);
@@ -105,6 +107,7 @@ The firmware is split into 5 focused packages under `ESPHome/packages/`, include
 | `packages/pump.yaml` | `GPIO26` (Relay 2, ~230 V pump), `> 35 °C` auto-latch, `pump_mode`, `pump_switch`, `pump_on_temp` |
 | `packages/control.yaml` | `temp_zad`, modes, `30/60/120/240 min` cycle, schedule setback `zad_shift`, trend damping, outdoor weather feed-forward |
 | `packages/display_ui.yaml` | I2C (`GPIO21`/`22`), fonts, 128×64 SSD1306 OLED (`0x3C`), bare EC11 encoder (`GPIO32`/`33`/`27`), UI state machine, 5-min panel sleep |
+| `packages/diagnostics.yaml` | Wi-Fi RSSI, IP, SSID, Uptime, ESPHome version, restart button, internal control-loop telemetry (`entity_category: diagnostic`) |
 
 **Safe Power-Up Policy (`on_boot`):**
 - Control mode resets to **Manual** (`mode_select`, `restore_value: false`).

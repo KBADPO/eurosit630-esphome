@@ -1,0 +1,113 @@
+# =====================================================================
+# Пакет діагностики та відладки: Wi-Fi, Uptime, IP, версія ESPHome,
+# кнопка рестарту та внутрішні змінні алгоритму (entity_category: diagnostic).
+# Diagnostics & debug package: Wi-Fi, Uptime, IP, ESPHome version,
+# restart button, and internal control-loop telemetry (entity_category: diagnostic).
+# =====================================================================
+
+sensor:
+  # Рівень сигналу Wi-Fi / Wi-Fi RSSI signal strength
+  - platform: wifi_signal
+    name: "Сигнал Wi-Fi"
+    id: wifi_signal_sensor
+    entity_category: diagnostic
+    update_interval: 60s
+
+  # Час роботи без перезавантажень / System uptime
+  - platform: uptime
+    name: "Час роботи ESP32"
+    id: uptime_sensor
+    entity_category: diagnostic
+    update_interval: 60s
+
+  # Ефективна цільова Т (temp_zad + годинне зміщення zad_shift)
+  # Effective target temperature (temp_zad + schedule offset zad_shift)
+  - platform: template
+    name: "Ефективна ціль (eff)"
+    id: effective_target_sensor
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      float tz = id(temp_zad).state;
+      if (std::isnan(tz)) return NAN;
+      return tz + id(zad_shift);
+
+  # База тренду кімнати (температура на початок поточного циклу)
+  # Room trend baseline (temperature at the start of current cycle)
+  - platform: template
+    name: "База тренду (base)"
+    id: trend_base_sensor
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 2
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      if (id(flag_temp_room_old)) return NAN;
+      return id(temp_room_old);
+
+  # База вуличної температури (точка відліку для ПЗА Feed-forward)
+  # Outdoor temperature baseline (reference point for weather feed-forward)
+  - platform: template
+    name: "База вулиці (out)"
+    id: outdoor_base_sensor
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    update_interval: 60s
+    lambda: |-
+      if (id(flag_temp_outdoor_base)) return NAN;
+      return id(temp_outdoor_base);
+
+text_sensor:
+  # Мережева інформація ESP32 / ESP32 network info
+  - platform: wifi_info
+    ip_address:
+      name: "IP-адреса ESP32"
+      entity_category: diagnostic
+    ssid:
+      name: "Мережа Wi-Fi"
+      entity_category: diagnostic
+
+  # Версія прошивки ESPHome / ESPHome firmware version
+  - platform: version
+    name: "Версія ESPHome"
+    entity_category: diagnostic
+
+binary_sensor:
+  # Статус підключення пристрою / Device online status
+  - platform: status
+    name: "Статус ESP32"
+    id: esp_status_sensor
+    entity_category: diagnostic
+
+  # Індикатор активного повороту серво (Реле 1 під живленням)
+  # Servo actuation indicator (Relay 1 energized)
+  - platform: template
+    name: "Живлення серво (Relay 1)"
+    id: servo_busy_sensor
+    icon: mdi:engine
+    entity_category: diagnostic
+    lambda: |-
+      return id(servo_busy);
+
+  # Стан засувки циркуляційного насоса (>35 °C спрацювала)
+  # Circulation pump auto-latch state (>35 °C triggered)
+  - platform: template
+    name: "Засувка насоса (Latch)"
+    id: pump_latch_sensor
+    icon: mdi:latch
+    entity_category: diagnostic
+    lambda: |-
+      return id(pump_latched);
+
+button:
+  # Програмне перезавантаження ESP32 (поверне клапан у 1 та Ручний режим!)
+  # Software ESP32 reboot (resets valve to 1 and Manual mode on boot!)
+  - platform: restart
+    name: "Перезавантажити ESP32"
+    entity_category: diagnostic

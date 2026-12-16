@@ -12,7 +12,8 @@
 #   - packages/servo.yaml      : LEDC PWM, серво 0..25, Реле 1 (+V) / servo & Relay 1
 #   - packages/pump.yaml       : Реле 2, засувка >35 °C / circulation pump & Relay 2
 #   - packages/control.yaml    : цикл 30/60/120/240 хв, тренд, ПЗА / control loop & weather comp
-#   - packages/display_ui.yaml : OLED 0.96" I2C + енкодер EC11 / OLED display & encoder menu
+#   - packages/display_ui.yaml  : OLED 0.96" I2C + енкодер EC11 / OLED display & encoder menu
+#   - packages/diagnostics.yaml : Wi-Fi, Uptime, IP, телеметрія алгоритму / diagnostics & debug
 #
 # Розпіновка / Pinout (ESP32-WROOM-32 38-pin, board: esp32dev):
 #   GPIO16 - 1-Wire котел (вода + димохід) / boiler 1-Wire (water + flue gas)
@@ -106,3 +107,4 @@ packages:
   pump: !include packages/pump.yaml
   control: !include packages/control.yaml
   display_ui: !include packages/display_ui.yaml
+  diagnostics: !include packages/diagnostics.yaml

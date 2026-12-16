@@ -49,14 +49,16 @@
    ```
 3. Додайте пристрій **Котел** у Home Assistant.
 4. *(Для Zigbee та вуличної температури)* Скопіюйте [ha_kotel_sensors_package.yaml](ESPHome/ha_kotel_sensors_package.yaml) у `/config/packages/kotel_sensors.yaml` в Home Assistant, вкажіть реальні `entity_id` ваших датчиків та додайте `input_select.kotel_room_sensor` на дашборд.
+5. *(Дашборд у HA)* Створіть нову панель у HA (*Налаштування → Панелі*), відкрийте *Редактор конфігурації (Raw YAML)* та вставте вміст [ha_kotel_dashboard.yaml](ESPHome/ha_kotel_dashboard.yaml).
 
 ### Структура репозиторію
 
 | Шлях | Призначення |
 |---|---|
 | [ESPHome/kotel.yaml](ESPHome/kotel.yaml) | Головна конфігурація ESPHome (v4) |
-| `ESPHome/packages/` | Модульні пакети: `sensors.yaml`, `servo.yaml`, `pump.yaml`, `control.yaml`, `display_ui.yaml` |
+| `ESPHome/packages/` | Модульні пакети: `sensors.yaml`, `servo.yaml`, `pump.yaml`, `control.yaml`, `display_ui.yaml`, `diagnostics.yaml` |
 | [ESPHome/ha_kotel_sensors_package.yaml](ESPHome/ha_kotel_sensors_package.yaml) | Home Assistant Package для вибору кімнатного (Zigbee) та вуличного датчиків без автоматизацій |
+| [ESPHome/ha_kotel_dashboard.yaml](ESPHome/ha_kotel_dashboard.yaml) | Готовий Lovelace дашборд HA із 4 вкладками (Огляд, Графіки, Налаштування, Відладка) |
 | [ESPHome/servo_table.csv](ESPHome/servo_table.csv) | Таблиця 26 положень сервопривода (`0` запальник + `1.00..7.00`) |
 | [ESPHome/LOGIC_kotel.md](ESPHome/LOGIC_kotel.md) | Повний технічний опис логіки та схеми підключення (UA / EN) |
 | [ESPHome/secrets.yaml.example](ESPHome/secrets.yaml.example) | Шаблон секретів (`secrets.yaml` у git не потрапляє) |
@@ -108,6 +110,7 @@ This project evolved from migrating [KBADPO/ESP32_Boiler_Control](https://github
    ```
 3. Add the discovered **Котел** (`kotel`) device in Home Assistant.
 4. *(Optional Zigbee & outdoor sensors)* Copy [ha_kotel_sensors_package.yaml](ESPHome/ha_kotel_sensors_package.yaml) to `/config/packages/kotel_sensors.yaml` in Home Assistant, fill in your sensor entity IDs, and add `input_select.kotel_room_sensor` to your dashboard.
+5. *(HA Dashboard)* Create a new dashboard in Home Assistant (*Settings → Dashboards*), open the *Raw configuration editor*, and paste [ha_kotel_dashboard.yaml](ESPHome/ha_kotel_dashboard.yaml) (4 tabs: Overview, Charts, Settings, Diagnostics).
 
 ### Safety Disclaimer
 
