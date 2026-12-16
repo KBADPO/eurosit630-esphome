@@ -1,66 +1,65 @@
 # =====================================================================
-# Котел EUROSIT Sit 630 — ESPHome v3 (виправлено за REVIEW_kotol.md)
-# Вся логіка на ESP32; Home Assistant — лише налаштування та моніторинг.
-# Зміни v3 (деталі — у REVIEW_kotol.md та його висновку в кінці файлу):
-#   - reboot_timeout: 0s для api/wifi (без ребутів без HA — автономність)
-#   - керування циклом в interval: 10s з дедуплікацією хвилини (без пропуску
-#     хвилини через аліасинг) та автономним відліком без інтернету/SNTP
-#   - задана температура НЕ змінюється годинним зміщенням (zad_shift)
-#   - зміни позиції через number.set -> control() -> publish + save
-#   - restore_value для всіх 6 налаштувань + mode: box + preferences
-#     (записи лише при зміні, батч 5 хв) — без розсинхронізації після блекауту
-#   - усі 24 робочі позиції 0..23 із Servo ESP32.xlsx (шкала 0 та 1.00..6.50,
-#     імпульси 2500..571 мкс, межі серво 2.5%..12.5%) + сенсор шкали ручки
-#   - серво-рух у script mode: restart + servo.detach (без race condition)
-#   - дві окремі шини 1-Wire: GPIO6 (котел: вода + гази) та GPIO7 (кімната)
-#   - index замість плейсхолдер-адрес (компілюється з першого раза)
-#   - resolution: кімната/вода 12, гази 9; трипровідне живлення 3V3; NaN-захисти
-#   - binary_sensor "Пальник" без update_interval; switch живлення internal
+# Котел EUROSIT Sit 630 — ESPHome v4 (ESP32-WROOM-32 38-pin)
+# Вся логіка автономно на ESP32; Home Assistant — налаштування та моніторинг.
+#
+# Зміни v4:
+#   - Плата: ESP32-WROOM-32 38-pin (board: esp32dev), без strapping-пінів
+#   - 2-канальний релейний модуль (Active LOW):
+#       Реле 1 (GPIO25): High-Side живлення серво (+6..7.4 В, розрив +V)
+#       Реле 2 (GPIO26): циркуляційний насос (~230 В, розрив фази L)
+#   - Насос: засувка авто-увімкнення при воді > 35 °C (налаштовується),
+#     далі працює постійно до ручного вимкнення з HA або меню дисплея
+#   - Нова таблиця серво 0..25 (26 позицій, ESPHome/servo_table.csv):
+#       0 = запальник (2500 мкс, -90° від 1),
+#       1..25 = поділки 1.00..7.00 (1833.3..500.0 мкс, хід 180°, крок 0.25)
+#   - При подачі живлення: виставити клапан у 1 (1.00), режим «Ручний»,
+#     насос у режимі «Авто» (увімкнеться сам, якщо вода > 35 °C)
+#   - OLED 0.96" I2C SSD1306 128x64 (GPIO21/22, маркування 0x78 -> 0x3C)
+#   - Енкодер EC11 без обв'язки (GPIO32/33/27, INPUT_PULLUP + дебаунс 30 мс)
+#   - Покращене енкодерне меню + автогасіння OLED (5 хв) від вигоряння
 # =====================================================================
+
+substitutions:
+  # Шрифт для OLED (повна українська кирилиця, працює офлайн).
+  # На Windows у шляху проєкту є Unicode-каталог OneDrive, який libfreetype
+  # не відкриває через відносний шлях, тому вказано системний Arial.
+  # Для компіляції в Home Assistant / Linux або з ASCII-шляху — змініть на:
+  # font_file: "fonts/roboto.ttf"
+  font_file: "C:/Windows/Fonts/arial.ttf"
 
 esphome:
   name: kotol
   friendly_name: Котел            # назва пристрою в Home Assistant
   on_boot:
-    priority: 700.0               # після відновлення TemplateNumber (800), до старту interval (600)
+    priority: 700.0               # після відновлення TemplateNumber (800), до interval (600)
     then:
       - lambda: |-
-          // Синхронізація стану серво з відновленою позицією клапана,
-          // щоб при старті серво не сіпнулося (інакше last_sent_position=1
-          // не збігається з відновленим valve_position).
-          float st = id(valve_position).state;
-          if (std::isnan(st)) st = 1.0f;
-          int pos = (int) lroundf(st);
-          if (pos < 0) pos = 0;
-          if (pos > 23) pos = 23;
-          id(last_sent_position) = pos;
-          id(valve_position_target) = pos;
+          // При подачі живлення: режим Ручний, позиція 1 (1.00), насос Авто.
+          // last_sent_position = -1 змушує interval: 500ms гарантовано
+          // повернути сервопривід у фізичне положення 1 (1833.3 мкс).
+          id(last_sent_position) = -1;
+          id(valve_position_target) = 1;
+          id(pump_latched) = false;
+          id(ui_idle_sec) = 0;
 
 esp32:
-  # ESP32-C3 SuperMini. Перевірено: nologo_esp32c3_super_mini є в списку
-  # дошок ESPHome (BOARDS, "Nologo ESP32C3 SuperMini", варіант ESP32-C3).
-  # Якщо ваша версія ESPHome старіша і видає "Unknown board" —
-  # розкоментуйте запасний варіант нижче. Для ESP32-WROOM-32: esp32dev + піни 16/17/23/22.
-  board: nologo_esp32c3_super_mini
-  # board: esp32-c3-devkitm-1
-  # Якщо прошивка не запускається — додайте flash_size: 4MB
+  # ESP32-WROOM-32 38-pin (ESP32-DevKitC)
+  board: esp32dev
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  reboot_timeout: 0s              # НЕ перезавантажуватися без HA/Wi-Fi (вимога автономності)
+  reboot_timeout: 0s              # НЕ перезавантажуватися без HA/Wi-Fi (автономність)
   ap:                             # резервна точка доступу, якщо мережа зникла
     ssid: "Котел Fallback"
     password: !secret ap_password
-  # Якщо Wi-Fi нестабільний на SuperMini (обриви, Auth Expired) — розкоментуйте:
-  # output_power: 11dB
 
-captive_portal:                   # зручне підключення до fallback AP через браузер
+captive_portal:                   # підключення до fallback AP через браузер
 
 api:
   encryption:
     key: !secret api_key
-  reboot_timeout: 0s              # те саме для API: без HA регулювання триває вічно
+  reboot_timeout: 0s              # без HA регулювання триває вічно
 
 ota:
   - platform: esphome
@@ -70,18 +69,17 @@ logger:
   level: INFO
 
 # =====================================================================
-# Flash-пам'ять: запис ТІЛЬКИ при зміні значень (restore_value ентиті
-# викликає pref_.save() лише у control()), а flash_write_interval
-# батчує швидкі зміни в один запис. Баланс: знос NVS мінімальний,
-# вікно втрати при блекауті — до 5 хвилин.
+# Flash-пам'ять: запис ТІЛЬКИ при зміні збережуваних налаштувань
+# (temp_zad, cycle_select, hour_down, hour_up, pump_on_temp),
+# батч 5 хв. Режим (Ручний), позиція (1) та режим насоса (Авто)
+# навмисне скидаються на безпечні значення при кожній подачі живлення.
 # =====================================================================
 preferences:
   flash_write_interval: 5min
 
 # =====================================================================
 # Час (SNTP). Europe/Kyiv з автоматичним літнім часом.
-# УВАГА: цикл регулювання НЕ залежить від цього блока — він живе в
-# interval: 10s нижче і працює навіть без валідного часу.
+# Цикл регулювання працює автономно в interval: 10s навіть без SNTP.
 # =====================================================================
 time:
   - platform: sntp
@@ -92,9 +90,50 @@ time:
       - 1.europe.pool.ntp.org
 
 # =====================================================================
-# Глобальні змінні (аналоги глобальних змінних Arduino-проєкту)
+# Шина I2C для дисплея OLED 0.96" (SSD1306 128x64)
+# Якщо довгі дроти і є збої I2C — знизити frequency до 100kHz.
+# =====================================================================
+i2c:
+  sda: GPIO21
+  scl: GPIO22
+  scan: true
+  frequency: 400kHz
+
+# =====================================================================
+# Локальні шрифти (roboto.ttf з повною підтримкою української кирилиці).
+# Працює 100% офлайн без завантаження з мережі.
+# =====================================================================
+font:
+  - file: "${font_file}"
+    id: font_sm
+    size: 11
+    glyphs:
+      - " !\"#$%&'()*+,-./0123456789:;<=>?@"
+      - "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`"
+      - "abcdefghijklmnopqrstuvwxyz{|}~"
+      - "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ"
+      - "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+      - "°±↑↓→←•"
+  - file: "${font_file}"
+    id: font_md
+    size: 14
+    glyphs:
+      - " +-./0123456789:%*"
+      - "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ"
+      - "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+      - "°±↑↓→←"
+  - file: "${font_file}"
+    id: font_lg
+    size: 26
+    glyphs:
+      - " +-.0123456789°↑↓→"
+      - "ЗАП"
+
+# =====================================================================
+# Глобальні змінні стану регулятора, насоса та інтерфейсу OLED
 # =====================================================================
 globals:
+  # --- Регулятор ---
   - id: temp_room_old             # база для тренду (на початок циклу)
     type: float
     initial_value: '0.0'
@@ -104,28 +143,31 @@ globals:
   - id: temp_gas_old              # попередня температура відхідних газів
     type: float
     initial_value: '0.0'
-  - id: gas_burning               # стан пальника (true = 🔥, false = ☁)
+  - id: gas_burning               # стан пальника (true = горить, false = стоп)
     type: bool
     initial_value: 'false'
-  - id: last_sent_position        # остання відправлена позиція клапана
+  - id: last_sent_position        # -1 при старті: примусовий поворот у 1 при подачі живлення
     type: int
-    initial_value: '1'
+    initial_value: '-1'
   - id: target_level              # рівень серво (-1..1) з таблиці імпульсів
     type: float
-    initial_value: '0.0'
+    initial_value: '0.3333'
   - id: move_pending              # прапорець: потрібен поворот серво
+    type: bool
+    initial_value: 'false'
+  - id: servo_busy                # true, поки Реле 1 тримає живлення серво (5 с)
     type: bool
     initial_value: 'false'
   - id: minute_counter            # внутрішній лічильник хвилин (автономність без SNTP)
     type: int
     initial_value: '0'
-  - id: offline_ticks             # сублічильник 10-секундних тіків (6 тіків = 1 хв без SNTP)
+  - id: offline_ticks             # сублічильник 10-секундних тіків (6 тіків = 1 хв)
     type: int
     initial_value: '0'
   - id: last_control_minute       # дедуплікація: ця хвилина вже оброблена
     type: int
     initial_value: '-1'
-  - id: zad_shift                 # годинне зміщення заданої температури (НЕ пишемо в temp_zad)
+  - id: zad_shift                 # годинне зміщення заданої (НЕ пишемо в temp_zad)
     type: float
     initial_value: '0.0'
   - id: valve_position_target     # цільова позиція клапана (застосовується через number.set)
@@ -135,100 +177,175 @@ globals:
     type: bool
     initial_value: 'false'
 
+  # --- Циркуляційний насос (засувка) ---
+  - id: pump_latched              # true = засувка спрацювала (вода > 35 °C)
+    type: bool
+    initial_value: 'false'
+
+  # --- Інтерфейс OLED та енкодер ---
+  # ui_state: 0 = перегляд сторінок, 1 = ред. цільової Т,
+  #           2 = ред. положення клапана, 3 = меню налаштувань
+  - id: ui_state
+    type: int
+    initial_value: '0'
+  - id: ui_page                   # 0 = Кімната, 1 = Котел, 2 = Стан
+    type: int
+    initial_value: '0'
+  - id: menu_idx                  # активний пункт меню 0..6
+    type: int
+    initial_value: '0'
+  - id: menu_editing              # true = редагується значення пункту меню
+    type: bool
+    initial_value: 'false'
+  - id: edit_temp_zad             # буфер редагування цільової температури
+    type: float
+    initial_value: '24.0'
+  - id: edit_valve_pos            # буфер редагування позиції клапана (0..25)
+    type: int
+    initial_value: '1'
+  - id: edit_menu_int             # буфер редагування цілого параметра в меню
+    type: int
+    initial_value: '0'
+  - id: ui_idle_sec               # секунди бездіяльності (автовихід 30 с, сон OLED 300 с)
+    type: int
+    initial_value: '0'
+  - id: oled_sleeping             # true = матриця OLED вимкнена для захисту від вигоряння
+    type: bool
+    initial_value: 'false'
+  - id: ui_blink                  # прапорець блимання (перемикається кожні 500 мс)
+    type: bool
+    initial_value: 'true'
+  # Запит застосування змін із UI через офіційні дії number.set / select.set_index
+  # 0 = немає, 1 = temp_zad, 2 = valve_position, 3 = mode_select,
+  # 4 = pump_mode, 5 = pump_on_temp, 6 = cycle_select, 7 = hour_down, 8 = hour_up
+  - id: ui_apply_cmd
+    type: int
+    initial_value: '0'
+  - id: ui_apply_val
+    type: float
+    initial_value: '0.0'
+
 # =====================================================================
-# Дві окремі шини 1-Wire (ревія 4.1):
-#   - GPIO6 (ds_bus): короткі датчики на котлі (вода + відхідні гази),
+# Дві окремі шини 1-Wire:
+#   - GPIO16 (ds_bus): короткі датчики на котлі (вода + відхідні гази),
 #     підтяжка 4.7 кОм до 3V3;
-#   - GPIO7 (ds_bus_room): виносний датчик кімнати на довгому кабелі,
+#   - GPIO17 (ds_bus_room): виносний датчик кімнати на довгому кабелі,
 #     окрема підтяжка 2.2-3.3 кОм (до 5 м — 4.7 кОм) до 3V3.
-# Ізоляція довгого кабелю захищає шину котла від ємності лінії та завад.
-# УВАГА: усі три DS18B20 підключати за ТРИПРОВІДНОЮ схемою (VDD -> 3V3),
-# не за паразитною (газ опитується кожні 2 с паралельно з конверсією 750 мс).
+# УВАГА: усі три DS18B20 підключати за ТРИПРОВІДНОЮ схемою (VDD -> 3V3).
 # =====================================================================
 one_wire:
   - platform: gpio
-    pin: GPIO6
+    pin: GPIO16
     id: ds_bus
   - platform: gpio
-    pin: GPIO7
+    pin: GPIO17
     id: ds_bus_room
 
 # =====================================================================
-# Датчики температури DS18B20
-# Перша прошивка — з index: (порядок на шині). На шині кімнати (ds_bus_room)
-# датчик один, тому index: 0 однозначний завжди; на шині котла (ds_bus) два
-# датчики (index: 0 та index: 1) — після першої прошивки ЗАМІНИТИ їх на
-# реальні address: з логу "Found devices" (розділ 6 плану). УВАГА (ревія 1.2):
-# ESPHome зберігає 1-Wire адресу як uint64 little-endian — код сімейства
-# 0x28 є МОЛОДШИМ байтом, тобто реальні адреси ЗАКІНЧУЮТЬСЯ на "28"
-# (напр. 0xfd0300a27976f028), а не починаються з 0x28...
+# Датчики температури DS18B20 та енкодер EC11
+# Після першої прошивки ЗАМІНИТИ index: 0 / index: 1 на шині котла
+# реальними address: 0x...28 з логу "Found devices" (little-endian!).
 # =====================================================================
 sensor:
-  # Температура води в контурі котла (аналог ds18b20_water) — шина котла GPIO6
+  # Температура води в контурі котла — шина котла GPIO16
   - platform: dallas_temp
     one_wire_id: ds_bus
-    index: 0                      # ← ЗАМІНИТИ на address: 0x....28 після першої прошивки
+    index: 0                      # ЗАМІНИТИ на address: 0x....28 після першої прошивки
     name: "Температура води"
-    resolution: 12                # 0.0625 °C (конверсія ~750 мс — вкладається в 10 с)
+    id: temp_water_sensor
+    resolution: 12                # 0.0625 °C (~750 мс конверсія)
     update_interval: 10s
+    on_value:
+      - lambda: |-
+          // Засувка циркуляційного насоса (тільки в режимі "Авто" = індекс 0):
+          // щойно вода > порогу (35 °C), насос вмикається і працює постійно
+          // до ручного вимкнення з HA або меню.
+          if (std::isnan(x)) return;
+          int pmode = (int) id(pump_mode).active_index().value_or(0);
+          if (pmode == 0 && !id(pump_latched)) {
+            float thr = id(pump_on_temp).state;
+            if (std::isnan(thr)) thr = 35.0f;
+            if (x > thr) {
+              id(pump_latched) = true;
+              id(pump_relay).turn_on();
+            }
+          }
 
-  # Температура кімнати (тепер окрема шина GPIO7)
+  # Температура кімнати — окрема шина GPIO17
   - platform: dallas_temp
     one_wire_id: ds_bus_room
-    index: 0                      # єдиний датчик на GPIO7 (за бажанням замінити на address: 0x....28)
+    index: 0                      # єдиний датчик на GPIO17
     name: "Температура кімнати"
     id: temp_room_sensor
-    resolution: 12                # крок 0.0625 °C: пороги 0.125/0.25 Situation() працюють
-                                  # як в оригиналі з BME280 (ревія 3.1; з кроком 0.25
-                                  # великий крок спрацьовував лише при ±0.50)
+    resolution: 12                # крок 0.0625 °C для точної роботи порогів 0.125/0.25
     update_interval: 15s
     on_value:
       - lambda: |-
-          // Ініціалізація бази тренду після перезавантаження
-          // (аналог 3_Boiler_ESP_Now.ino:17). У ESPHome неініціалізований
-          // стан — NAN (ревія 3.3), тому перевіряємо саме його.
           if (id(flag_temp_room_old) && !std::isnan(x)) {
             id(flag_temp_room_old) = false;
             id(temp_room_old) = x;
           }
 
-  # Температура відхідних газів (аналог ds18b20_gas) — шина котла GPIO6, кожні 2 с
+  # Температура відхідних газів (димохід) — шина котла GPIO16, кожні 2 с
   - platform: dallas_temp
     one_wire_id: ds_bus
-    index: 1                      # ← ЗАМІНИТИ на address: 0x....28 після першої прошивки
+    index: 1                      # ЗАМІНИТИ на address: 0x....28 після першої прошивки
     name: "Температура відхідних газів"
-    resolution: 9                 # крок 0.5 °C як в оригиналі Arduino — менше
-                                  # дребезгу бітового АЦП на сталій температурі (ревія 3.2)
+    id: temp_gas_sensor
+    resolution: 9                 # крок 0.5 °C — без дребезгу АЦП на сталій Т
     update_interval: 2s
     on_value:
-      # Стан пальника 🔥/☁ (аналог 2_Boiler_Loop.ino:39-41).
-      # Працює в усіх режимах — як в оригиналі.
       - lambda: |-
-          // Захист від NAN (ревія 3.2): при збої читання 1-Wire NaN
-          // потрапив би в temp_gas_old і назавжди «заморозив» стан.
           if (std::isnan(x)) {
             id(gas_burning) = false;
             return;
           }
-          if (x > id(temp_gas_old) && x >= 40.0)     id(gas_burning) = true;
-          else if (x < id(temp_gas_old) || x < 40.0) id(gas_burning) = false;
+          if (x > id(temp_gas_old) && x >= 40.0f)     id(gas_burning) = true;
+          else if (x < id(temp_gas_old) || x < 40.0f) id(gas_burning) = false;
           id(temp_gas_old) = x;
 
-  # --- Декоративні сенсори для моніторингу (аналоги string_temp_dif /
-  # string_temp_trend з дисплея) — опціонально, можна видалити ---
+  # Енкодер EC11 (без зовнішньої обв'язки: внутрішній INPUT_PULLUP, спільний -> GND).
+  # Якщо напрям обертання виявиться зворотним — поміняйте GPIO32 і GPIO33 місцями.
+  - platform: rotary_encoder
+    id: enc_rot
+    internal: true
+    pin_a:
+      number: GPIO32
+      mode:
+        input: true
+        pullup: true
+    pin_b:
+      number: GPIO33
+      mode:
+        input: true
+        pullup: true
+    resolution: 1
+    publish_initial_value: false
+    on_clockwise:
+      - script.execute:
+          id: ui_on_rotate
+          dir: 1
+    on_anticlockwise:
+      - script.execute:
+          id: ui_on_rotate
+          dir: -1
+
+  # --- Сенсори моніторингу для Home Assistant ---
   - platform: template
     name: "Відхилення від заданої"
+    id: temp_diff_sensor
     unit_of_measurement: "°C"
     accuracy_decimals: 2
     update_interval: 30s
     lambda: |-
       float room = id(temp_room_sensor).state;
-      float zad = id(temp_zad).state + id(zad_shift);   // ефективна задана з урахуванням зміщення
+      float zad = id(temp_zad).state + id(zad_shift);
       if (std::isnan(room) || std::isnan(zad)) return NAN;
       return room - zad;
 
   - platform: template
     name: "Тренд температури кімнати"
+    id: temp_trend_sensor
     unit_of_measurement: "°C"
     accuracy_decimals: 2
     update_interval: 30s
@@ -239,6 +356,7 @@ sensor:
 
   - platform: template
     name: "Шкала клапана"
+    id: valve_scale_sensor
     icon: mdi:dial
     accuracy_decimals: 2
     update_interval: 5s
@@ -247,32 +365,54 @@ sensor:
       if (std::isnan(st)) return NAN;
       int pos = (int) lroundf(st);
       if (pos < 0) pos = 0;
-      if (pos > 23) pos = 23;
-      // За Servo ESP32.xlsx: індекс 0 -> положення 0 (>90° нижче 1, запальник),
-      // індекси 1..23 -> поділки 1.00..6.50 з кроком 0.25 (клапан має шкалу до 7)
+      if (pos > 25) pos = 25;
+      // 0 = запальник (0.00), 1..25 = поділки 1.00..7.00 з кроком 0.25
       if (pos == 0) return 0.0f;
       return pos / 4.0f + 0.75f;
 
 # =====================================================================
-# Стан пальника (аналог string_gas_state: "🔥" = горить, "☁" = не горить)
-# БЕЗ update_interval (ревія 1.1): template binary_sensor не є
-# PollingComponent — lambda перевіряється у кожному loop() (~16 мс).
+# Бінарні сенсори: Пальник + Кнопка енкодера EC11
 # =====================================================================
 binary_sensor:
+  # Стан пальника (template binary_sensor без update_interval!)
   - platform: template
-    name: "Пальник"               # перейменовано з «Горілка» (рішення користувача)
-    device_class: heat            # перевірено: є в DEVICE_CLASSES binary_sensor
+    name: "Пальник"
+    id: burner_sensor
+    device_class: heat
     icon: mdi:fire
     lambda: |-
       return id(gas_burning);
 
+  # Тактова кнопка енкодера EC11 (без обв'язки: INPUT_PULLUP + дебаунс 30 мс)
+  - platform: gpio
+    id: enc_btn
+    internal: true
+    pin:
+      number: GPIO27
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+    filters:
+      - delayed_on_off: 30ms
+    on_multi_click:
+      # Коротке натискання (відпущено швидше 650 мс)
+      - timing:
+          - ON for at most 650ms
+          - OFF for at least 50ms
+        then:
+          - script.execute: ui_on_short_press
+      # Довге натискання (утримання >= 700 мс — спрацьовує одразу без очікування відпускання)
+      - timing:
+          - ON for at least 700ms
+        then:
+          - script.execute: ui_on_long_press
+
 # =====================================================================
-# Сутності налаштування (усі з restore_value: true, числа з mode: box)
-# Ощадливий запис у flash: pref_.save() викликається ЛИШЕ в control()
-# (тобто при зміні значення), а preferences батчує записи (5 хв).
+# Сутності налаштувань
 # =====================================================================
 number:
-  # Задана температура кімнати (аналог temp_zad, дефолт 24.0)
+  # Задана температура кімнати (зберігається у flash)
   - platform: template
     name: "Задана температура кімнати"
     id: temp_zad
@@ -283,21 +423,36 @@ number:
     initial_value: 24.0
     mode: box
     optimistic: true
-    restore_value: true           # переживає блекаут/ребут ESP32
+    restore_value: true
 
-  # Позиція клапана (усі 24 робочі позиції 0..23 із таблиці Servo ESP32.xlsx)
+  # Позиція клапана (індекси 0..25 з ESPHome/servo_table.csv:
+  # 0 = запальник, 1..25 = поділки 1.00..7.00 по 0.25).
+  # При подачі живлення завжди виставляється 1 (restore_value: false).
   - platform: template
     name: "Позиція клапана"
     id: valve_position
     min_value: 0
-    max_value: 23
+    max_value: 25
     step: 1
     initial_value: 1
     mode: box
     optimistic: true
-    restore_value: true           # без розсинхронізації після моргання світла (ревія 2.2)
+    restore_value: false
 
-  # Година зниження температури (аналог hour_down)
+  # Поріг авто-увімкнення циркуляційного насоса (за замовчуванням 35 °C)
+  - platform: template
+    name: "Поріг увімкнення насоса"
+    id: pump_on_temp
+    unit_of_measurement: "°C"
+    min_value: 20.0
+    max_value: 60.0
+    step: 1.0
+    initial_value: 35.0
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Година зниження температури (нічний/денний режим)
   - platform: template
     name: "Година зниження температури"
     id: hour_down
@@ -309,7 +464,7 @@ number:
     optimistic: true
     restore_value: true
 
-  # Година підвищення температури (аналог hour_up)
+  # Година підвищення температури
   - platform: template
     name: "Година підвищення температури"
     id: hour_up
@@ -322,7 +477,7 @@ number:
     restore_value: true
 
 select:
-  # Режим регулювання (аналог control_mode 0..3)
+  # Режим регулювання. При подачі живлення завжди «Ручний» (restore_value: false).
   - platform: template
     name: "Режим регулювання"
     id: mode_select
@@ -331,11 +486,11 @@ select:
       - "Авто"
       - "Авто ±0.5°"
       - "Авто ±1.0°"
-    initial_option: "Авто"
+    initial_option: "Ручний"
     optimistic: true
-    restore_value: true           # зберігає «Ручний» або «Авто ±X°» після блекауту
+    restore_value: false
 
-  # Цикл регулювання (аналог time_min_control, хвилини)
+  # Цикл регулювання (хвилини)
   - platform: template
     name: "Цикл регулювання"
     id: cycle_select
@@ -347,79 +502,565 @@ select:
     optimistic: true
     restore_value: true
 
+  # Режим циркуляційного насоса. При подачі живлення завжди «Авто» (по температурі).
+  - platform: template
+    name: "Режим насоса"
+    id: pump_mode
+    icon: mdi:pump
+    options:
+      - "Авто"
+      - "Увімкнено"
+      - "Вимкнено"
+    initial_option: "Авто"
+    optimistic: true
+    restore_value: false
+    on_value:
+      - lambda: |-
+          int idx = (int) id(pump_mode).active_index().value_or(0);
+          if (idx == 1) {
+            // Примусово УВІМК
+            id(pump_latched) = true;
+            id(pump_relay).turn_on();
+          } else if (idx == 2) {
+            // Примусово ВИМК (скидає засувку, авто не вмикає)
+            id(pump_latched) = false;
+            id(pump_relay).turn_off();
+          } else {
+            // Авто (засувка по температурі води > порогу)
+            id(pump_latched) = false;
+            float w = id(temp_water_sensor).state;
+            float thr = id(pump_on_temp).state;
+            if (std::isnan(thr)) thr = 35.0f;
+            if (!std::isnan(w) && w > thr) {
+              id(pump_latched) = true;
+              id(pump_relay).turn_on();
+            } else {
+              id(pump_relay).turn_off();
+            }
+          }
+
 # =====================================================================
-# Серво + ключ живлення
-# УВАГА (ревія 2.3): ключ +7.5 В — ТІЛЬКИ High-Side (розрив плюсової шини)
-# при спільній землі! N-MOSFET (AO3400/IRLZ44N) у розриві GND (Low-Side)
-# заборонено: при вимкненні +7.5 В через внутрішню схему серво піде на
-# сигнальний дріт GPIO4 (макс. 3.6 В) і спалить порт. Безпечна схема:
-# P-канальний MOSFET (AO3401/FDS4435, затвор через 10 кОм на витік)
-# + NPN (BC817/2N2222, 4.7-10 кОм в базі, 10 кОм база-GND) від GPIO5;
-# тоді GPIO5 HIGH = живлення УВІМК → поставити inverted: false.
-# Струм DS3235-270: пусковий 2.5-3.5 А — живлення тільки через ключ,
-# напруга не вища 7.4 В (паспорт DS3235), конденсатор 100-470 мкФ.
+# Сервопривід + 2-канальний релейний модуль (Active LOW)
+# Реле 1 (GPIO25): High-Side комутація +V (+6..7.4 В) серво (COM-NO),
+#   GND серво завжди з'єднаний із GND ESP32!
+# Реле 2 (GPIO26): фаза L (~230 В) циркуляційного насоса (COM-NO),
+#   бажано RC-снаббер 0.1 мкФ X2 + 100 Ом 1 Вт паралельно контактам.
 # =====================================================================
 output:
   - platform: ledc
-    pin: GPIO4
+    pin: GPIO18
     frequency: 50Hz
     id: servo_pwm
 
 servo:
   - output: servo_pwm
     id: main_servo
-    # Розширені межі ШІМ 500..2500 мкс (2.5% / 7.5% / 12.5% при 50 Гц),
-    # щоб крайні позиції з Servo ESP32.xlsx (0 = 2500 мкс та 23 = 571 мкс)
-    # не обрізалися дефолтними межами ESPHome (600..2400 мкс).
-    # restore вимкнено за замовчуванням: при старті імпульсів немає.
+    # Повний діапазон 500..2500 мкс (2.5% / 7.5% / 12.5% при 50 Гц)
+    # під усі 270° серво DS3235-270: 0 = 2500 мкс, 1 = 1833.3 мкс, 7 = 500 мкс.
     min_level: 2.5%
     idle_level: 7.5%
     max_level: 12.5%
 
 switch:
-  # Ключ живлення серво (аналог SERVO_VCC: інверсія — GPIO LOW = живлення УВІМК)
-  # internal: true (ревія 4.2) — НЕ публікується в HA: випадковий дотик
-  # з телефона не лишить серво під живленням (заборона крутити клапан вручну
-  # при увімкненому живленні — ризик 3 А через механіку).
-  # Керує виключно script servo_move.
+  # Реле 1: живлення сервоприводу (internal — керує виключно script servo_move)
   - platform: gpio
     internal: true
     id: servo_power_key
-    pin: GPIO5
-    inverted: true
-    restore_mode: ALWAYS_OFF    # при старті серво без живлення (як в оригиналі)
+    pin: GPIO25
+    inverted: true                # 2-релейний модуль Active LOW
+    restore_mode: ALWAYS_OFF
+
+  # Реле 2: фізичне реле циркуляційного насоса (Active LOW)
+  - platform: gpio
+    internal: true
+    id: pump_relay
+    pin: GPIO26
+    inverted: true                # 2-релейний модуль Active LOW
+    restore_mode: ALWAYS_OFF
+
+  # Зручний перемикач насоса для Home Assistant (синхронізований з pump_mode):
+  # показує реальний стан реле; ручне перемикання в HA переводить pump_mode
+  # у «Увімкнено» або «Вимкнено», щоб автоматика не перебивала користувача.
+  - platform: template
+    name: "Циркуляційний насос"
+    id: pump_switch
+    icon: mdi:pump
+    lambda: |-
+      return id(pump_relay).state;
+    turn_on_action:
+      - select.set_index:
+          id: pump_mode
+          index: 1
+    turn_off_action:
+      - select.set_index:
+          id: pump_mode
+          index: 2
 
 # =====================================================================
-# Привід серво. Script mode: restart (ревія 2.4): нова команда під час
-# вікна живлення скасовує старий таймер вимкнення й оновлює ШІМ — живлення
-# тримає повні 5 с від ОСТАННЬОї зміни. Після вимкнення — servo.detach:
-# GPIO4 не генерує ШІМ у знеструмлений серво (write() авто-прикріплює).
-# Тайминг як в оригиналі: запис позиції -> 500 мс -> живлення УВІМК -> 5 с -> ВИМК.
+# Дисплей OLED 0.96" I2C (SSD1306 128x64)
+# Маркування резистора 0x78 на платі OLED = 7-бітна I2C-адреса 0x3C (0x78 >> 1).
+# Верхні 16 пікселів (y=0..15) — статус-бар (ідеально для двокольорового OLED).
+# =====================================================================
+display:
+  - platform: ssd1306_i2c
+    id: oled_display
+    model: "SSD1306 128x64"
+    address: 0x3C                 # 0x78 на платі OLED (8-біт) == 0x3C (7-біт I2C)
+    contrast: 80%                 # помірний контраст для довшого ресурсу OLED
+    update_interval: 500ms
+    lambda: |-
+      // --- Допоміжні дані ---
+      int mode = (int) id(mode_select).active_index().value_or(0);
+      bool pump_on = id(pump_relay).state;
+      bool burning = id(gas_burning);
+      bool wifi_ok = wifi::global_wifi_component->is_connected();
+      float room = id(temp_room_sensor).state;
+      float water = id(temp_water_sensor).state;
+      float gas = id(temp_gas_sensor).state;
+      float zad_base = id(temp_zad).state;
+      float zad_eff = zad_base + id(zad_shift);
+      int pos = (int) lroundf(id(valve_position).state);
+      if (pos < 0) pos = 0;
+      if (pos > 25) pos = 25;
+
+      // Форматування шкали клапана у рядок ("Зап" або "1.00".."7.00")
+      auto fmt_valve = [](int p, char *buf, size_t n) {
+        if (p <= 0) snprintf(buf, n, "Зап");
+        else snprintf(buf, n, "%.2f", p / 4.0f + 0.75f);
+      };
+
+      // --- Верхній статус-бар (y = 0..15) ---
+      const char *mode_short = "РУЧН";
+      if (mode == 1) mode_short = "АВТО";
+      else if (mode == 2) mode_short = "А±0.5";
+      else if (mode == 3) mode_short = "А±1.0";
+      it.print(0, 1, id(font_sm), mode_short);
+
+      // Індикатор пальника (заповнений трикутник-полум'я при горінні)
+      if (burning) {
+        it.filled_triangle(45, 11, 49, 2, 53, 11);
+      } else {
+        it.triangle(45, 11, 49, 2, 53, 11);
+      }
+
+      // Стан насоса
+      it.print(59, 1, id(font_sm), pump_on ? "Н:ВКЛ" : "Н:---");
+
+      // Індикатор Wi-Fi (3 смужки сигналу або хрестик)
+      if (wifi_ok) {
+        it.filled_rectangle(115, 9, 3, 3);
+        it.filled_rectangle(119, 6, 3, 6);
+        it.filled_rectangle(123, 3, 3, 9);
+      } else {
+        it.line(118, 4, 125, 11);
+        it.line(125, 4, 118, 11);
+      }
+
+      it.line(0, 15, 127, 15);
+
+      // --- РЕЖИМ 1: Редагування цільової температури (Авто) ---
+      if (id(ui_state) == 1) {
+        it.print(4, 18, id(font_sm), "ЦІЛЬОВА ТЕМПЕРАТУРА:");
+        if (id(ui_blink)) {
+          it.printf(26, 30, id(font_lg), "%.1f°", id(edit_temp_zad));
+        }
+        it.print(0, 53, id(font_sm), "Клік: ОК   Довго: СКАС");
+        return;
+      }
+
+      // --- РЕЖИМ 2: Редагування положення клапана (Ручний) ---
+      if (id(ui_state) == 2) {
+        it.print(4, 18, id(font_sm), "ПОЛОЖЕННЯ КЛАПАНА:");
+        if (id(ui_blink)) {
+          if (id(edit_valve_pos) == 0) {
+            it.print(28, 30, id(font_lg), "0 ЗАП");
+          } else {
+            it.printf(34, 30, id(font_lg), "%.2f", id(edit_valve_pos) / 4.0f + 0.75f);
+          }
+        }
+        it.print(0, 53, id(font_sm), "Клік: ОК   Довго: СКАС");
+        return;
+      }
+
+      // --- РЕЖИМ 3: Меню налаштувань (7 пунктів, вікно на 3 рядки) ---
+      if (id(ui_state) == 3) {
+        const int total_items = 7;
+        int cur = id(menu_idx);
+        int top = cur - 1;
+        if (top < 0) top = 0;
+        if (top > total_items - 3) top = total_items - 3;
+
+        for (int row = 0; row < 3; row++) {
+          int idx = top + row;
+          int y = 18 + row * 15;
+          bool selected = (idx == cur);
+          bool editing_here = (selected && id(menu_editing));
+
+          const char *label = "";
+          char val_buf[20] = "";
+          int v_show = editing_here ? id(edit_menu_int) : -1;
+
+          if (idx == 0) {
+            label = "Режим";
+            int m = (v_show >= 0) ? v_show : mode;
+            const char *opts[4] = {"Ручн", "Авто", "А±0.5", "А±1.0"};
+            snprintf(val_buf, sizeof(val_buf), "%s", opts[(m >= 0 && m <= 3) ? m : 0]);
+          } else if (idx == 1) {
+            label = "Насос";
+            int pm = (v_show >= 0) ? v_show : (int) id(pump_mode).active_index().value_or(0);
+            const char *opts[3] = {"Авто", "Увімк", "Вимк"};
+            snprintf(val_buf, sizeof(val_buf), "%s", opts[(pm >= 0 && pm <= 2) ? pm : 0]);
+          } else if (idx == 2) {
+            label = "Поріг нас.";
+            int thr = (v_show >= 0) ? v_show : (int) lroundf(id(pump_on_temp).state);
+            snprintf(val_buf, sizeof(val_buf), "%d°C", thr);
+          } else if (idx == 3) {
+            label = "Цикл";
+            int ci = (v_show >= 0) ? v_show : (int) id(cycle_select).active_index().value_or(1);
+            const char *opts[3] = {"15 хв", "30 хв", "60 хв"};
+            snprintf(val_buf, sizeof(val_buf), "%s", opts[(ci >= 0 && ci <= 2) ? ci : 1]);
+          } else if (idx == 4) {
+            label = "Зниж. з";
+            int hd = (v_show >= 0) ? v_show : (int) lroundf(id(hour_down).state);
+            snprintf(val_buf, sizeof(val_buf), "%02d:00", hd);
+          } else if (idx == 5) {
+            label = "Підв. з";
+            int hu = (v_show >= 0) ? v_show : (int) lroundf(id(hour_up).state);
+            snprintf(val_buf, sizeof(val_buf), "%02d:00", hu);
+          } else {
+            label = "← Вихід";
+          }
+
+          if (selected) {
+            it.print(0, y, id(font_sm), ">");
+          }
+          it.print(9, y, id(font_sm), label);
+          if (val_buf[0] != '\0') {
+            if (!editing_here || id(ui_blink)) {
+              it.print(126, y, id(font_sm), TextAlign::TOP_RIGHT, val_buf);
+            }
+          }
+        }
+        return;
+      }
+
+      // --- РЕЖИМ 0: Перегляд інформаційних сторінок ---
+      char vbuf[12];
+      fmt_valve(pos, vbuf, sizeof(vbuf));
+
+      if (id(ui_page) == 0) {
+        // Сторінка 0 (за замовчуванням): Кімната + ціль (в Авто) + клапан
+        if (std::isnan(room)) {
+          it.print(0, 18, id(font_lg), "--.-°");
+        } else {
+          it.printf(0, 18, id(font_lg), "%.1f°", room);
+        }
+
+        // Стрілка тренду кімнати праворуч від великої температури
+        if (!std::isnan(room) && !id(flag_temp_room_old)) {
+          float tr = room - id(temp_room_old);
+          const char *arr = "→";
+          if (tr > 0.05f) arr = "↑";
+          else if (tr < -0.05f) arr = "↓";
+          it.print(86, 20, id(font_md), arr);
+        }
+        it.print(126, 20, id(font_sm), TextAlign::TOP_RIGHT, "1/3");
+
+        // Нижній рядок: ціль (в Авто) і клапан (із * під час руху серво)
+        if (mode != 0) {
+          if (id(zad_shift) < -0.01f) {
+            it.printf(0, 48, id(font_md), "Ц:%.1f°↓", zad_eff);
+          } else {
+            it.printf(0, 48, id(font_md), "Ц:%.1f°", zad_eff);
+          }
+          it.printf(127, 48, id(font_md), TextAlign::TOP_RIGHT,
+                    id(servo_busy) ? "К:%s*" : "К:%s", vbuf);
+        } else {
+          it.printf(0, 48, id(font_md), id(servo_busy) ? "Кл:%s*" : "Кл:%s", vbuf);
+          if (std::isnan(water)) {
+            it.print(127, 48, id(font_md), TextAlign::TOP_RIGHT, "В:--°");
+          } else {
+            it.printf(127, 48, id(font_md), TextAlign::TOP_RIGHT, "В:%.0f°", water);
+          }
+        }
+      } else if (id(ui_page) == 1) {
+        // Сторінка 1: Котел (температура води + димохід + пальник/насос)
+        it.print(126, 17, id(font_sm), TextAlign::TOP_RIGHT, "2/3");
+        if (std::isnan(water)) {
+          it.print(0, 18, id(font_md), "Вода: --.- °C");
+        } else {
+          it.printf(0, 18, id(font_md), "Вода: %.1f°C", water);
+        }
+        if (std::isnan(gas)) {
+          it.print(0, 34, id(font_md), "Дим:  --.- °C");
+        } else {
+          it.printf(0, 34, id(font_md), "Дим:  %.1f°C", gas);
+        }
+        it.printf(0, 52, id(font_sm), "Пальн:%s", burning ? "ГОР" : "СТОП");
+        it.printf(127, 52, id(font_sm), TextAlign::TOP_RIGHT,
+                  "Нас:%s", pump_on ? "ВКЛ" : "ВИМК");
+      } else {
+        // Сторінка 2: Стан клапана, відхилення, тренд, підказка
+        it.print(126, 17, id(font_sm), TextAlign::TOP_RIGHT, "3/3");
+        it.printf(0, 18, id(font_sm), "Клапан: %s (поз.%d)", vbuf, pos);
+        float dif = (!std::isnan(room) && !std::isnan(zad_eff)) ? (room - zad_eff) : NAN;
+        float tr = (!std::isnan(room) && !id(flag_temp_room_old)) ? (room - id(temp_room_old)) : NAN;
+        if (!std::isnan(dif) && !std::isnan(tr)) {
+          it.printf(0, 31, id(font_sm), "Відх:%+.2f° Тр:%+.2f°", dif, tr);
+        } else {
+          it.print(0, 31, id(font_sm), "Відх:--   Тр:--");
+        }
+        int cyc = atoi(id(cycle_select).current_option().c_str());
+        int thr = (int) lroundf(id(pump_on_temp).state);
+        it.printf(0, 42, id(font_sm), "Цикл:%d хв  Пор:%d°", cyc, thr);
+        it.print(0, 53, id(font_sm), "Клік:ред  Довго:меню");
+      }
+
+# =====================================================================
+# Скрипти: привід серво та обробка енкодера / меню
 # =====================================================================
 script:
+  # Привід серво (mode: restart — без race condition + servo.detach в кінці)
   - id: servo_move
     mode: restart
     then:
       - lambda: |-
           id(move_pending) = false;
-          // Аналог servodrive.writeMicroseconds(us_table[state])
+          id(servo_busy) = true;
           id(main_servo).write(id(target_level));
-      - delay: 500ms                       # timerServoOn
-      - switch.turn_on: servo_power_key    # ServoOn(): живлення УВІМК
-      - delay: 5s                          # timerServoOff
-      - switch.turn_off: servo_power_key   # ServoOff(): живлення ВИМК
-      - servo.detach: main_servo           # стоп ШІМ на GPIO4
+      - delay: 500ms
+      - switch.turn_on: servo_power_key    # Реле 1 УВІМК (+V серво)
+      - delay: 5s
+      - switch.turn_off: servo_power_key   # Реле 1 ВИМК (можна крутити вручну)
+      - servo.detach: main_servo           # стоп ШІМ на GPIO18
+      - lambda: |-
+          id(servo_busy) = false;
 
+  # Застосування змін налаштувань із UI через number.set / select.set_index
+  # (гарантує виклик control() -> publish_state + збереження у flash!)
+  - id: ui_apply_pending
+    mode: queued
+    then:
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 1;
+          then:
+            - number.set:
+                id: temp_zad
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 2;
+          then:
+            - number.set:
+                id: valve_position
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 3;
+          then:
+            - select.set_index:
+                id: mode_select
+                index: !lambda return (int) lroundf(id(ui_apply_val));
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 4;
+          then:
+            - select.set_index:
+                id: pump_mode
+                index: !lambda return (int) lroundf(id(ui_apply_val));
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 5;
+          then:
+            - number.set:
+                id: pump_on_temp
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 6;
+          then:
+            - select.set_index:
+                id: cycle_select
+                index: !lambda return (int) lroundf(id(ui_apply_val));
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 7;
+          then:
+            - number.set:
+                id: hour_down
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 8;
+          then:
+            - number.set:
+                id: hour_up
+                value: !lambda return id(ui_apply_val);
+      - lambda: |-
+          id(ui_apply_cmd) = 0;
+      - component.update: oled_display
+
+  # Поворот енкодера (dir = +1 за годинниковою, -1 проти)
+  - id: ui_on_rotate
+    parameters:
+      dir: int
+    then:
+      - lambda: |-
+          id(ui_idle_sec) = 0;
+          if (id(oled_sleeping)) {
+            id(oled_sleeping) = false;
+            id(oled_display).turn_on();
+            return;  // перший поворот лише будить дисплей
+          }
+          id(ui_blink) = true;  // при обертанні значення завжди видиме
+
+          if (id(ui_state) == 0) {
+            // Гортання інформаційних сторінок 0..2 по колу
+            int p = id(ui_page) + dir;
+            if (p < 0) p = 2;
+            if (p > 2) p = 0;
+            id(ui_page) = p;
+          } else if (id(ui_state) == 1) {
+            // Редагування цільової температури по 0.1 °C (15.0..30.0)
+            float t = roundf((id(edit_temp_zad) + dir * 0.1f) * 10.0f) / 10.0f;
+            if (t < 15.0f) t = 15.0f;
+            if (t > 30.0f) t = 30.0f;
+            id(edit_temp_zad) = t;
+          } else if (id(ui_state) == 2) {
+            // Редагування положення клапана 0..25 (0 = Зап, 1..25 = 1.00..7.00 по 0.25)
+            int v = id(edit_valve_pos) + dir;
+            if (v < 0) v = 0;
+            if (v > 25) v = 25;
+            id(edit_valve_pos) = v;
+          } else if (id(ui_state) == 3) {
+            if (!id(menu_editing)) {
+              // Навігація списком меню 0..6
+              int m = id(menu_idx) + dir;
+              if (m < 0) m = 6;
+              if (m > 6) m = 0;
+              id(menu_idx) = m;
+            } else {
+              // Зміна значення активного пункту меню
+              int v = id(edit_menu_int) + dir;
+              int idx = id(menu_idx);
+              if (idx == 0) {        // Режим 0..3
+                if (v < 0) v = 3;
+                if (v > 3) v = 0;
+              } else if (idx == 1) { // Насос 0..2
+                if (v < 0) v = 2;
+                if (v > 2) v = 0;
+              } else if (idx == 2) { // Поріг насоса 20..60 °C
+                if (v < 20) v = 20;
+                if (v > 60) v = 60;
+              } else if (idx == 3) { // Цикл 0..2
+                if (v < 0) v = 2;
+                if (v > 2) v = 0;
+              } else if (idx == 4 || idx == 5) { // Години 0..23
+                if (v < 0) v = 23;
+                if (v > 23) v = 0;
+              }
+              id(edit_menu_int) = v;
+            }
+          }
+      - component.update: oled_display
+
+  # Коротке натискання кнопки енкодера
+  - id: ui_on_short_press
+    then:
+      - lambda: |-
+          id(ui_idle_sec) = 0;
+          if (id(oled_sleeping)) {
+            id(oled_sleeping) = false;
+            id(oled_display).turn_on();
+            return;  // перше натискання лише будить дисплей
+          }
+          id(ui_blink) = true;
+
+          if (id(ui_state) == 0) {
+            // Швидке редагування: Авто -> цільова Т, Ручний -> клапан
+            int mode = (int) id(mode_select).active_index().value_or(0);
+            if (mode == 0) {
+              float st = id(valve_position).state;
+              int p = std::isnan(st) ? 1 : (int) lroundf(st);
+              if (p < 0) p = 0;
+              if (p > 25) p = 25;
+              id(edit_valve_pos) = p;
+              id(ui_state) = 2;
+            } else {
+              float tz = id(temp_zad).state;
+              if (std::isnan(tz)) tz = 24.0f;
+              id(edit_temp_zad) = roundf(tz * 10.0f) / 10.0f;
+              id(ui_state) = 1;
+            }
+          } else if (id(ui_state) == 1) {
+            // Підтвердження нової цільової температури
+            id(ui_apply_val) = id(edit_temp_zad);
+            id(ui_apply_cmd) = 1;
+            id(ui_state) = 0;
+          } else if (id(ui_state) == 2) {
+            // Підтвердження нового положення клапана (серво крутиться 1 раз!)
+            id(ui_apply_val) = (float) id(edit_valve_pos);
+            id(ui_apply_cmd) = 2;
+            id(ui_state) = 0;
+          } else if (id(ui_state) == 3) {
+            int idx = id(menu_idx);
+            if (idx == 6) {
+              // Пункт "Вихід"
+              id(menu_editing) = false;
+              id(ui_state) = 0;
+              id(ui_page) = 0;
+            } else if (!id(menu_editing)) {
+              // Початок редагування вибраного пункту меню
+              if (idx == 0) id(edit_menu_int) = (int) id(mode_select).active_index().value_or(0);
+              else if (idx == 1) id(edit_menu_int) = (int) id(pump_mode).active_index().value_or(0);
+              else if (idx == 2) id(edit_menu_int) = (int) lroundf(id(pump_on_temp).state);
+              else if (idx == 3) id(edit_menu_int) = (int) id(cycle_select).active_index().value_or(1);
+              else if (idx == 4) id(edit_menu_int) = (int) lroundf(id(hour_down).state);
+              else if (idx == 5) id(edit_menu_int) = (int) lroundf(id(hour_up).state);
+              id(menu_editing) = true;
+            } else {
+              // Підтвердження вибраного пункту меню
+              id(ui_apply_val) = (float) id(edit_menu_int);
+              id(ui_apply_cmd) = idx + 3;  // 0->3 (mode), 1->4 (pump), ..., 5->8 (hour_up)
+              id(menu_editing) = false;
+            }
+          }
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) != 0;
+          then:
+            - script.execute: ui_apply_pending
+          else:
+            - component.update: oled_display
+
+  # Довге натискання (>= 700 мс): відкрити меню налаштувань або скасувати/вийти
+  - id: ui_on_long_press
+    then:
+      - lambda: |-
+          id(ui_idle_sec) = 0;
+          if (id(oled_sleeping)) {
+            id(oled_sleeping) = false;
+            id(oled_display).turn_on();
+            return;
+          }
+          if (id(ui_state) == 0) {
+            id(menu_idx) = 0;
+            id(menu_editing) = false;
+            id(ui_state) = 3;
+          } else {
+            // Із редагування або меню — вихід на головний екран без збереження буфера
+            id(menu_editing) = false;
+            id(ui_state) = 0;
+            id(ui_page) = 0;
+          }
+      - component.update: oled_display
+
+# =====================================================================
+# Інтервали: цикл регулювання, синхронізація серво та таймери OLED
+# =====================================================================
 interval:
-  # ===================================================================
-  # Цикл регулювання: опитування кожні 10 с з дедуплікацією хвилини.
-  # Чому 10 с замість 1 хв: при кроці рівно 60 000 мс мікро-дрейф таймера
-  # на межі :00 секунди міг перескочити з 12:29:59.999 у 12:31:00.001,
-  # пропустивши хвилину регулювання 12:30. Із кроком 10 с кожна реальна
-  # хвилина SNTP гарантовано ловиться один раз у перші 10 с після :00.
-  # Без інтернету/SNTP (ревія 2.1) кожні 6 тіків (60 с) збільшується
-  # внутрішній лічильник minute_counter — регулювання триває автономно.
-  # ===================================================================
+  # --- Цикл регулювання (кожні 10 с із дедуплікацією хвилини) ---
   - interval: 10s
     then:
       - lambda: |-
@@ -428,29 +1069,21 @@ interval:
           int min_in_day;
           if (time_ok) {
             min_in_day = 60 * now.hour + now.minute;
-            id(minute_counter) = min_in_day;     // синхронізація внутрішнього лічильника
-            id(offline_ticks) = 0;               // скидання сублічильника 10-секундних тіків
-          } else {
-            if (++id(offline_ticks) < 6) return; // 6 * 10 с = 1 хв автономного відліку
+            id(minute_counter) = min_in_day;
             id(offline_ticks) = 0;
-            min_in_day = ++id(minute_counter);   // відлік хвилин від останньої синхронізації/старту
+          } else {
+            if (++id(offline_ticks) < 6) return;
+            id(offline_ticks) = 0;
+            min_in_day = ++id(minute_counter);
           }
-          if (min_in_day == id(last_control_minute)) return;  // цю хвилину вже оброблено
+          if (min_in_day == id(last_control_minute)) return;
           id(last_control_minute) = min_in_day;
 
-          // --- Налаштування (аналоги control_mode та time_min_control) ---
-          // active_index(): індекс 0..3 == режим (0 ручний, 1 Авто, 2 ±0.5, 3 ±1.0);
-          // не порівнюємо UTF-8 рядки, .value_or(1) — дефолт "Авто" (ревія 1.4).
-          int mode = (int) id(mode_select).active_index().value_or(1);
-          int cycle = atoi(id(cycle_select).current_option().c_str());  // "30 хв" -> 30
+          int mode = (int) id(mode_select).active_index().value_or(0);
+          int cycle = atoi(id(cycle_select).current_option().c_str());
           if (cycle <= 0) cycle = 30;
 
-          // --- Годинне зміщення заданої температури (ревія 3.4) ---
-          // temp_zad НЕ змінюється: ефективна задана = temp_zad + zad_shift.
-          // Немає накопичувального дрейфу при блекаутах, переходах на літній час
-          // та перемиканнях режиму; h_down == h_up -> зміщення не застосовується
-          // (захист від колізії годин). Локальні імена h_down/h_up не затінюють
-          // глобальні вказівники сутностей hour_down/hour_up у згенерованому C++.
+          // Годинне зміщення заданої (temp_zad не змінюється — без дрейфу)
           float shift = 0.0f;
           if (time_ok && (mode == 2 || mode == 3)) {
             int h_down = (int) lroundf(id(hour_down).state);
@@ -458,7 +1091,6 @@ interval:
             if (h_down != h_up) {
               int hours = now.hour;
               float delta = (mode == 2) ? 0.5f : 1.0f;
-              // Від h_down (включно) до h_up (не включно), з обходом півночі
               bool in_range = (h_down <= h_up)
                               ? (hours >= h_down && hours < h_up)
                               : (hours >= h_down || hours < h_up);
@@ -467,42 +1099,32 @@ interval:
           }
           id(zad_shift) = shift;
 
-          // --- Цикл регулювання ---
-          // Аналог: 2_Boiler_Loop.ino:74-94 + Situation() з
-          // 0_Boiler_Function.ino:142-150 + dif/trend з 3_Boiler_ESP_Now.ino:19-21.
-          // У ручному режимі (0) клапан НЕ рухається, але база тренду temp_room_old
-          // оновлюється щоциклу (як у 2_Boiler_Loop.ino:78), щоб після переходу
-          // Ручний -> Авто перший цикл мав свіжий тренд за останній період.
+          // Розрахунок кроку клапана (робочий діапазон 0..25: Запальник + 1.00..7.00)
           if (min_in_day % cycle == 0) {
             float room = id(temp_room_sensor).state;
             float cur = id(valve_position).state;
             if (std::isnan(cur)) cur = 1.0f;
             float zad = id(temp_zad).state + id(zad_shift);
-            // Явна перевірка валідності (ревія 3.3): без даних кроку немає
             if (!std::isnan(room) && !id(flag_temp_room_old)) {
               if (mode != 0 && !std::isnan(zad)) {
                 float dif = room - zad;
                 float trend = room - id(temp_room_old);
                 int step = 0;
-                if      (dif > 0.25   && trend > -0.125) step = -4;
-                else if (dif < -0.25  && trend <  0.125) step =  4;
-                else if (dif > 0.125  && trend >= 0.0)   step = -2;
-                else if (dif < -0.125 && trend <= 0.0)   step =  2;
+                if      (dif > 0.25f  && trend > -0.125f) step = -4;
+                else if (dif < -0.25f && trend <  0.125f) step =  4;
+                else if (dif > 0.125f && trend >= 0.0f)   step = -2;
+                else if (dif < -0.125f && trend <= 0.0f)  step =  2;
                 if (step != 0) {
                   int cur_pos = (int) lroundf(cur);
                   int pos = cur_pos + step;
-                  if (pos > 23) pos = 23;   // макс. робоче положення з xlsx (6.50, до поділки 7)
-                  if (pos < 0) pos = 0;     // мін. робоче положення з xlsx (0, >90° нижче 1)
+                  if (pos > 25) pos = 25;   // макс. 7.00 (500 мкс)
+                  if (pos < 0) pos = 0;     // мін. 0 (запальник, 2500 мкс)
                   if (pos != cur_pos) {
-                    // Зміна застосовується дією number.set нижче: вона викликає
-                    // control() -> publish_state + pref_.save() (запис у flash).
-                    // Пряма publish_state з лямбди НЕ зберігалася б у NVS!
                     id(valve_position_target) = pos;
                     id(valve_position_dirty) = true;
                   }
                 }
               }
-              // База для тренду оновлюється ПІСЛЯ розрахунку (порядок важливий!)
               id(temp_room_old) = room;
             }
           }
@@ -513,41 +1135,41 @@ interval:
               id(valve_position_dirty) = false;
               return true;
           then:
-            # number.set -> NumberCall -> control() -> publish + save у flash.
-            # number.set клампує значення до діапазону ентиті (0..23).
-            # УВАГА: valve_position_target — int global, без .state!
             - number.set:
                 id: valve_position
                 value: !lambda return (float) id(valve_position_target);
 
-  # ===================================================================
-  # Синхронізація серво: кожні 500 мс + запуск script servo_move
-  # (неблокуючий; mode: restart скасовує попередній рух).
-  # ===================================================================
+  # --- Синхронізація серво (кожні 500 мс) + блимання UI ---
   - interval: 500ms
     then:
       - lambda: |-
-          // Порівняння бажаної позиції з останньою відправленою.
-          // Якщо змінилася — обчислити рівень серво з таблиці імпульсів.
+          // Перемикання прапорця блимання для активного редагування на OLED
+          id(ui_blink) = !id(ui_blink);
+
           float st = id(valve_position).state;
           if (std::isnan(st)) return;
           int pos = (int) lroundf(st);
           if (pos < 0) pos = 0;
-          if (pos > 23) pos = 23;
+          if (pos > 25) pos = 25;
           if (pos == id(last_sent_position)) return;
           id(last_sent_position) = pos;
-          // Таблиця імпульсів із Servo ESP32.xlsx (усі 24 робочі позиції 0..23:
-          // 0 = 2500 мкс [нижче 1], 1..23 = поділки 1.00..6.50 [1775..571 мкс];
-          // межі servo 500..2500 мкс = 2.5%..12.5% при 50 Гц)
-          static const float us_table[24] = {
-            2500.0f, 1775.0f, 1716.5f, 1658.0f, 1599.0f, 1540.0f, 1481.5f, 1423.0f,
-            1372.0f, 1321.0f, 1263.0f, 1205.0f, 1147.5f, 1090.0f, 1033.5f,  977.0f,
-             925.0f,  873.0f,  824.0f,  775.0f,  725.0f,  675.0f,  623.0f,  571.0f
+
+          // Нова таблиця імпульсів (ESPHome/servo_table.csv, 26 позицій 0..25):
+          //   0 = запальник (-90° від 1) -> 2500.0 мкс (0.0°)
+          //   1..25 = поділки 1.00..7.00 (хід 180°, крок 0.25 = 7.5° = 55.56 мкс)
+          //   7.00 = 500.0 мкс (270.0°, без запасу)
+          static const float us_table[26] = {
+            2500.0f,
+            1833.3f, 1777.8f, 1722.2f, 1666.7f,
+            1611.1f, 1555.6f, 1500.0f, 1444.4f,
+            1388.9f, 1333.3f, 1277.8f, 1222.2f,
+            1166.7f, 1111.1f, 1055.6f, 1000.0f,
+             944.4f,  888.9f,  833.3f,  777.8f,
+             722.2f,  666.7f,  611.1f,  555.6f,
+             500.0f
           };
           float us = us_table[pos];
-          // мкс -> рівень (-1..1): idle 1500 мкс, півдіапазон 1000 мкс (500..2500 мкс)
-          float level = (us - 1500.0f) / 1000.0f;
-          id(target_level) = level;
+          id(target_level) = (us - 1500.0f) / 1000.0f;
           id(move_pending) = true;
       - if:
           condition:
@@ -555,6 +1177,25 @@ interval:
               return id(move_pending);
           then:
             - script.execute: servo_move
+
+  # --- Таймери інтерфейсу: автовихід із меню/редагування (30 с) і сон OLED (5 хв) ---
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(ui_idle_sec) < 1000) {
+            id(ui_idle_sec) += 1;
+          }
+          // Автовихід із меню/редагування на головний екран через 30 с
+          if (id(ui_state) != 0 && id(ui_idle_sec) >= 30) {
+            id(ui_state) = 0;
+            id(menu_editing) = false;
+            id(ui_page) = 0;
+          }
+          // Вимкнення OLED через 300 с (5 хв) бездіяльності для захисту від вигоряння
+          if (!id(oled_sleeping) && id(ui_idle_sec) >= 300) {
+            id(oled_sleeping) = true;
+            id(oled_display).turn_off();
+          }
 
 # =====================================================================
 # Приклад secrets.yaml (окремий файл, не комітити в git):
