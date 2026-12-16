@@ -1,0 +1,237 @@
+# =====================================================================
+# Пакет алгоритму регулювання: уставка, режими, цикл 30/60/120/240 хв,
+# годинне зміщення, тренд і погодозалежне випередження (Feed-forward).
+# Control loop package: target temp, modes, 30/60/120/240 min cycle,
+# schedule setback, trend damping, and outdoor weather feed-forward.
+# =====================================================================
+
+globals:
+  - id: minute_counter            # Внутрішній лічильник хвилин (автономність без SNTP) / Offline minute counter
+    type: int
+    initial_value: '0'
+  - id: offline_ticks             # Сублічильник 10-секундних тіків (6 тіків = 1 хв) / 10 s sub-tick counter
+    type: int
+    initial_value: '0'
+  - id: last_control_minute       # Дедуплікація: ця хвилина вже оброблена / Last processed minute
+    type: int
+    initial_value: '-1'
+  - id: zad_shift                 # Годинне зміщення заданої (НЕ в temp_zad) / Schedule offset (non-destructive)
+    type: float
+    initial_value: '0.0'
+  - id: valve_position_target     # Цільова позиція клапана (через number.set) / Target valve index (via number.set)
+    type: int
+    initial_value: '1'
+  - id: valve_position_dirty      # Прапорець застосування позиції / Dirty flag to call number.set
+    type: bool
+    initial_value: 'false'
+
+number:
+  # Задана температура кімнати (зберігається у flash) / Target room temperature (saved in flash)
+  - platform: template
+    name: "Задана температура кімнати"
+    id: temp_zad
+    unit_of_measurement: "°C"
+    min_value: 15.0
+    max_value: 30.0
+    step: 0.1
+    initial_value: 24.0
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Година зниження температури / Setback start hour
+  - platform: template
+    name: "Година зниження температури"
+    id: hour_down
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 9
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Година підвищення температури / Setback end hour
+  - platform: template
+    name: "Година підвищення температури"
+    id: hour_up
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 21
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Крок вуличної компенсації (°C на ±1 крок клапана = ±0.25 поділки)
+  # Outdoor feed-forward step (°C change per ±1 valve step = ±0.25 dial)
+  - platform: template
+    name: "Крок вуличної компенсації"
+    id: outdoor_step_deg
+    unit_of_measurement: "°C"
+    icon: mdi:weather-partly-snowy
+    min_value: 1.0
+    max_value: 10.0
+    step: 0.5
+    initial_value: 4.0
+    mode: box
+    optimistic: true
+    restore_value: true
+
+select:
+  # Режим регулювання. При подачі живлення завжди «Ручний» (restore_value: false).
+  # Control mode. Always boots into "Manual" (restore_value: false).
+  - platform: template
+    name: "Режим регулювання"
+    id: mode_select
+    options:
+      - "Ручний"
+      - "Авто"
+      - "Авто ±0.5°"
+      - "Авто ±1.0°"
+    initial_option: "Ручний"
+    optimistic: true
+    restore_value: false
+
+  # Цикл регулювання (усі значення ділять 1440 хв доби націло)
+  # Control cycle period (all options divide 1440 min/day evenly)
+  - platform: template
+    name: "Цикл регулювання"
+    id: cycle_select
+    options:
+      - "30 хв"
+      - "60 хв"
+      - "120 хв"
+      - "240 хв"
+    initial_option: "60 хв"
+    optimistic: true
+    restore_value: true
+
+switch:
+  # Вмикання/вимикання погодозалежного випередження в HA
+  # Enable/disable outdoor weather feed-forward compensation in HA
+  - platform: template
+    name: "Погодозалежне випередження"
+    id: outdoor_comp_enable
+    icon: mdi:weather-partly-snowy-rainy
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+# Цикл регулювання (опитування кожні 10 с із дедуплікацією хвилини)
+# Main control loop (polled every 10 s with per-minute deduplication)
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          auto now = id(sntp_time).now();
+          bool time_ok = now.is_valid();
+          int min_in_day;
+          if (time_ok) {
+            min_in_day = 60 * now.hour + now.minute;
+            id(minute_counter) = min_in_day;
+            id(offline_ticks) = 0;
+          } else {
+            if (++id(offline_ticks) < 6) return;
+            id(offline_ticks) = 0;
+            min_in_day = ++id(minute_counter);
+          }
+          if (min_in_day == id(last_control_minute)) return;
+          id(last_control_minute) = min_in_day;
+
+          int mode = (int) id(mode_select).active_index().value_or(0);
+          int cycle = atoi(id(cycle_select).current_option().c_str());
+          if (cycle <= 0) cycle = 60;
+
+          // Годинне зміщення заданої (temp_zad не змінюється — без дрейфу)
+          // Schedule temperature offset (temp_zad stays untouched — zero drift)
+          float shift = 0.0f;
+          if (time_ok && (mode == 2 || mode == 3)) {
+            int h_down = (int) lroundf(id(hour_down).state);
+            int h_up = (int) lroundf(id(hour_up).state);
+            if (h_down != h_up) {
+              int hours = now.hour;
+              float delta = (mode == 2) ? 0.5f : 1.0f;
+              bool in_range = (h_down <= h_up)
+                              ? (hours >= h_down && hours < h_up)
+                              : (hours >= h_down || hours < h_up);
+              if (in_range) shift = -delta;
+            }
+          }
+          id(zad_shift) = shift;
+
+          // Розрахунок кроку клапана на межі циклу / Valve step calculation at cycle boundary
+          if (min_in_day % cycle == 0) {
+            float room = id(active_room_temp);
+            float cur = id(valve_position).state;
+            if (std::isnan(cur)) cur = 1.0f;
+            float zad = id(temp_zad).state + id(zad_shift);
+
+            // Доступність вуличної температури з HA Package / Outdoor temperature availability
+            float out_t = id(temp_outdoor_ha).state;
+            bool out_ok = (id(ha_offline_sec) < 30)
+                          && !std::isnan(out_t)
+                          && (out_t >= -50.0f && out_t <= 50.0f);
+
+            if (!std::isnan(room) && !id(flag_temp_room_old)) {
+              if (mode != 0 && !std::isnan(zad)) {
+                float dif = room - zad;
+                float trend = room - id(temp_room_old);
+                int step = 0;
+                if      (dif > 0.25f  && trend > -0.125f) step = -4;
+                else if (dif < -0.25f && trend <  0.125f) step =  4;
+                else if (dif > 0.125f && trend >= 0.0f)   step = -2;
+                else if (dif < -0.125f && trend <= 0.0f)  step =  2;
+
+                // Погодозалежне випередження (Feed-forward за зміною вуличної Т):
+                // кожні ±outdoor_step_deg °C додають ∓1 крок (±0.25 поділки),
+                // не штовхаючи клапан проти явного перегріву чи переохолодження кімнати.
+                // Weather feed-forward: every ±outdoor_step_deg °C adds ∓1 step (±0.25 dial),
+                // blocked if it opposes an already large room deviation (> ±0.25 °C).
+                if (id(outdoor_comp_enable).state && out_ok && !id(flag_temp_outdoor_base)) {
+                  float step_deg = id(outdoor_step_deg).state;
+                  if (std::isnan(step_deg) || step_deg < 1.0f) step_deg = 4.0f;
+                  float delta_out = out_t - id(temp_outdoor_base);
+                  int out_steps = -(int) truncf(delta_out / step_deg);
+                  if (out_steps > 4) out_steps = 4;
+                  if (out_steps < -4) out_steps = -4;
+                  if (out_steps != 0) {
+                    id(temp_outdoor_base) -= out_steps * step_deg;
+                    if (!((out_steps > 0 && dif > 0.25f) || (out_steps < 0 && dif < -0.25f))) {
+                      step += out_steps;
+                    }
+                  }
+                } else if (out_ok) {
+                  id(temp_outdoor_base) = out_t;
+                  id(flag_temp_outdoor_base) = false;
+                }
+
+                if (step != 0) {
+                  int cur_pos = (int) lroundf(cur);
+                  int pos = cur_pos + step;
+                  if (pos > 25) pos = 25;   // Макс. 7.00 (500 мкс) / Max 7.00 (500 us)
+                  if (pos < 0) pos = 0;     // Мін. 0 запальник (2500 мкс) / Min 0 pilot (2500 us)
+                  if (pos != cur_pos) {
+                    id(valve_position_target) = pos;
+                    id(valve_position_dirty) = true;
+                  }
+                }
+              } else if (out_ok) {
+                // У Ручному режимі база вуличної Т відстежується без руху клапана
+                // In Manual mode, keep outdoor baseline fresh without moving the valve
+                id(temp_outdoor_base) = out_t;
+                id(flag_temp_outdoor_base) = false;
+              }
+              id(temp_room_old) = room;
+            }
+          }
+      - if:
+          condition:
+            lambda: |-
+              if (!id(valve_position_dirty)) return false;
+              id(valve_position_dirty) = false;
+              return true;
+          then:
+            # number.set -> control() -> publish + збереження / publish + save
+            - number.set:
+                id: valve_position
+                value: !lambda return (float) id(valve_position_target);

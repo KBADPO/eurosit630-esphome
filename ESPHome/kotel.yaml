@@ -1,0 +1,108 @@
+# =====================================================================
+# Котел EUROSIT Sit 630 — ESPHome v4 (ESP32-WROOM-32 38-pin)
+# EUROSIT Sit 630 Boiler Controller — ESPHome v4 (ESP32-WROOM-32 38-pin)
+#
+# Уся автоматика керування автономно на ESP32; Home Assistant — лише
+# налаштування, моніторинг та передача зовнішніх датчиків (HA Package).
+# All control logic runs autonomously on ESP32; Home Assistant is used
+# only for settings, monitoring, and external sensor values (HA Package).
+#
+# Модульна структура / Modular ESPHome packages:
+#   - packages/sensors.yaml    : 1-Wire DS18B20, HA Zigbee/outdoor, пальник / sensors & burner
+#   - packages/servo.yaml      : LEDC PWM, серво 0..25, Реле 1 (+V) / servo & Relay 1
+#   - packages/pump.yaml       : Реле 2, засувка >35 °C / circulation pump & Relay 2
+#   - packages/control.yaml    : цикл 30/60/120/240 хв, тренд, ПЗА / control loop & weather comp
+#   - packages/display_ui.yaml : OLED 0.96" I2C + енкодер EC11 / OLED display & encoder menu
+#
+# Розпіновка / Pinout (ESP32-WROOM-32 38-pin, board: esp32dev):
+#   GPIO16 - 1-Wire котел (вода + димохід) / boiler 1-Wire (water + flue gas)
+#   GPIO17 - 1-Wire кімната (резерв) / room 1-Wire (fallback)
+#   GPIO18 - Серво PWM 50 Гц / Servo PWM 50 Hz
+#   GPIO21 - OLED I2C SDA
+#   GPIO22 - OLED I2C SCL
+#   GPIO25 - Реле 1 (Active LOW): +V серво (High-Side) / Relay 1: servo +V
+#   GPIO26 - Реле 2 (Active LOW): насос (~230 В) / Relay 2: pump (~230 V)
+#   GPIO27 - Енкодер SW (кнопка) / Encoder button
+#   GPIO32 - Енкодер CLK (Pin A) / Encoder Pin A
+#   GPIO33 - Енкодер DT (Pin B) / Encoder Pin B
+# =====================================================================
+
+substitutions:
+  # Шрифт для OLED із підтримкою української кирилиці (офлайн).
+  # На Windows libfreetype не відкриває відносні шляхи через Unicode-теку OneDrive,
+  # тому вказано системний Arial. Для Linux / HA Add-on змініть на "fonts/roboto.ttf".
+  # OLED font with Ukrainian Cyrillic support (offline).
+  # On Windows, libfreetype cannot open relative paths inside Unicode OneDrive folders,
+  # so system Arial is used. On Linux / HA Add-on, switch to "fonts/roboto.ttf".
+  font_file: "C:/Windows/Fonts/arial.ttf"
+
+esphome:
+  name: kotel
+  friendly_name: Котел            # Назва пристрою в HA / Device name in HA
+  on_boot:
+    priority: 700.0               # Після відновлення сутностей (800), до interval (600) / After restore, before intervals
+    then:
+      - lambda: |-
+          // При подачі живлення: режим Ручний, клапан у 1 (1.00), насос Авто (по температурі).
+          // On power-up: Manual mode, valve to 1 (1.00), pump Auto (temperature-triggered).
+          // last_sent_position = -1 змушує servo.yaml фізично перевести серво у позицію 1.
+          // last_sent_position = -1 forces servo.yaml to physically move the servo to position 1.
+          id(last_sent_position) = -1;
+          id(valve_position_target) = 1;
+          id(pump_latched) = false;
+          id(ui_idle_sec) = 0;
+
+esp32:
+  # ESP32-WROOM-32 38-pin (ESP32-DevKitC)
+  board: esp32dev
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s              # Без ребутів без Wi-Fi / Never reboot without Wi-Fi
+  ap:                             # Резервна точка доступу / Fallback access point
+    ssid: "Kotel Fallback"
+    password: !secret ap_password
+
+captive_portal:                   # Веб-портал налаштування AP / Captive portal for fallback AP
+
+api:
+  encryption:
+    key: !secret api_key
+  reboot_timeout: 0s              # Без ребутів без HA / Never reboot without HA
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+logger:
+  level: INFO
+
+# =====================================================================
+# Flash-пам'ять: батч записів 5 хв (запис лише при реальній зміні налаштувань).
+# Flash wear protection: 5 min write batching (writes only on actual value change).
+# =====================================================================
+preferences:
+  flash_write_interval: 5min
+
+# =====================================================================
+# Час SNTP (Europe/Kyiv з літнім часом). Цикл регулювання працює автономно й без SNTP.
+# SNTP time (Europe/Kyiv with DST). The control loop runs autonomously even without SNTP.
+# =====================================================================
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Kyiv
+    servers:
+      - 0.europe.pool.ntp.org
+      - 1.europe.pool.ntp.org
+
+# =====================================================================
+# Підключення функціональних пакетів / Functional ESPHome packages
+# =====================================================================
+packages:
+  sensors: !include packages/sensors.yaml
+  servo: !include packages/servo.yaml
+  pump: !include packages/pump.yaml
+  control: !include packages/control.yaml
+  display_ui: !include packages/display_ui.yaml

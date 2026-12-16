@@ -1,92 +1,114 @@
-# Регулятор котла EUROSIT Sit 630 на ESPHome
+# Регулятор котла EUROSIT Sit 630 на ESPHome / EUROSIT Sit 630 Boiler Controller on ESPHome
 
-Автономний регулятор газового котла **EUROSIT Sit 630** на одній платі **ESP32-C3 SuperMini** та [ESPHome](https://esphome.io). Серводвигун обертає ручку газового клапана за температурою в кімнаті, годинним розкладом і трендом. Home Assistant потрібен лише для налаштування та моніторингу.
+**[Українська](#українська)** | **[English](#english)**
 
-Проєкт — міграція Arduino-скетча [KBADPO/ESP32_Boiler_Control](https://github.com/KBADPO/ESP32_Boiler_Control) на ESPHome.
+---
 
-## Можливості
+## Українська
 
-- **Повна автономність.** Уся логіка працює на ESP32. Без Wi-Fi, Home Assistant чи інтернету плата не перезавантажується (`reboot_timeout: 0s`) і далі регулює котел.
-- **Режими:** Ручний, Авто, Авто ±0.5°, Авто ±1.0°.
-- **Цикл регулювання:** 15, 30 або 60 хв.
-- **Годинне зміщення заданої температури:** година зниження та година підвищення. Для цього потрібен SNTP, час `Europe/Kyiv`.
-- **Тренд і відхилення.** Крок регулювання аналогічний `Situation()` з оригіналу, на базі кімнатного DS18B20 з роздільністю 12 біт.
-- **Сервоклапан.** 24 робочі позиції (0..23), ШІМ 50 Гц, живлення серво вмикається лише на час руху.
-- **Детектор пальника** 🔥/☁ за температурою відхідних газів, опитування кожні 2 с.
-- **Збереження налаштувань у flash.** Задана температура, позиція клапана, години, режим і цикл переживають блекаут. Запис іде лише при зміні.
+Автономний регулятор газового котла **EUROSIT Sit 630** на платі **ESP32-WROOM-32 (38-pin)** та [ESPHome](https://esphome.io). Сервопривід обертає ручку газового клапана за кімнатною температурою, трендом, годинним розкладом і погодозалежним випередженням. Уся автоматика керування (клапан, циркуляційний насос, OLED-меню з енкодером) працює автономно на ESP32; Home Assistant використовується лише для налаштувань, моніторингу та передачі зовнішніх датчиків (Zigbee / вулична температура) без автоматизацій у HA.
 
-## Апаратна частина
+Проєкт є розвитком та міграцією Arduino-скетча [KBADPO/ESP32_Boiler_Control](https://github.com/KBADPO/ESP32_Boiler_Control) на модульний ESPHome.
 
-| Функція | Пін | Примітка |
+### Основні можливості
+
+- **Повна автономність.** Уся логіка працює на ESP32 (`reboot_timeout: 0s` для Wi-Fi та API). При подачі живлення контролер завжди стартує безпечно: режим **«Ручний»**, фізичний поворот клапана в **`1` (`1.00`)**, насос у режимі **«Авто»** (по температурі води).
+- **Модульні пакети ESPHome (`ESPHome/packages/`):** датчики, серво, насос, цикл регулювання та OLED-меню винесено в окремі файли.
+- **Кімнатний Zigbee-датчик + провідний резерв.** Через Home Assistant Package ([ha_kotel_sensors_package.yaml](ESPHome/ha_kotel_sensors_package.yaml)) можна в 1 клік на дашборді обирати між кількома Zigbee-датчиками без автоматизацій у HA і без `secrets.yaml`. При відвалі Zigbee-датчика або мережі (>30 с) ESP32 автоматично переходить на провідний DS18B20.
+- **Циркуляційний насос (Реле 2).** Засувка авто-увімкнення при нагріві води в котлі вище `35 °C` (поріг налаштовується), далі працює постійно до ручного вимкнення з HA або меню дисплея.
+- **Цикл регулювання:** `30` / `60` / `120` / `240 хв` (змінюється в HA та на OLED).
+- **Погодозалежне випередження (Feed-forward).** Опціональна корекція клапана за зміною вуличної температури (за замовчуванням `±1` крок = `±0.25` поділки на кожні `∓4 °C`, вмикається/налаштовується в HA).
+- **Шкала сервопривода `0..25` ([servo_table.csv](ESPHome/servo_table.csv)).** Під серво `DS3235-270`: `0` = запальник (`−90°` від `1`, `2500 мкс`), `1.00..7.00` = хід `180°` (`1833.3..500.0 мкс`, крок `0.25`).
+- **OLED 0.96" I2C + енкодер EC11.** 3 інформаційні сторінки (поворот), швидке редагування цільової Т або клапана з блиманням (короткий клік), меню налаштувань із 8 пунктів (довгий клік), автогасіння OLED через 5 хв від вигоряння.
+
+### Апаратна схема (ESP32-WROOM-32 38-pin, `board: esp32dev`)
+
+| Вузол | Пін ESP32 | Примітка |
 |---|---|---|
-| Сигнал серво (DS3235-270) | GPIO4 | LEDC, 50 Гц |
-| Ключ живлення серво | GPIO5 | лише **High-Side** (P-MOSFET + NPN) |
-| 1-Wire котла (вода + відхідні гази) | GPIO6 | 2× DS18B20, підтяжка 4.7 кОм до 3V3 |
-| 1-Wire кімнати | GPIO7 | 1× DS18B20, окрема шина |
+| OLED 0.96" I2C (SSD1306 128×64) | `GPIO21` (SDA), `GPIO22` (SCL) | Адреса `0x3C` (відповідає `0x78` на платі), живлення `3V3` |
+| 1-Wire котла (вода + димохід) | `GPIO16` | 2× DS18B20, трипровідне `3V3`, підтяжка `4.7 кОм` |
+| 1-Wire кімнати (резерв) | `GPIO17` | 1× DS18B20, окрема шина, підтяжка `2.2–3.3 кОм` |
+| Сервопривід DS3235-270 (PWM) | `GPIO18` | LEDC `50 Гц` (`500..2500 мкс`), **спільний `GND` із ESP32** |
+| Реле 1 — живлення серво (`+V`) | `GPIO25` | Active LOW, **High-Side COM–NO** (`+6..7.4 В`) |
+| Реле 2 — циркуляційний насос | `GPIO26` | Active LOW, фаза `L` (~230 В) через COM–NO + **RC-снаббер** |
+| Енкодер EC11 (без обв'язки) | `GPIO32` (A), `GPIO33` (B), `GPIO27` (SW) | Внутрішній `INPUT_PULLUP`, спільний вивід на `GND` |
 
 > [!WARNING]
-> Комутація живлення серво через N-MOSFET у розриві GND **заборонена**. Напруга піде через внутрішню схему серво на сигнальний GPIO4 і може спалити порт. Схема, живлення та номінали — у [LOGIC_kotol.md](ESPHome/LOGIC_kotol.md#2-апаратні-піни-esp32-c3-supermini).
+> Реле 1 має розривати **тільки плюсову шину `+V`** сервопривода при спільній землі `GND`. Розрив `GND` заборонений — напруга піде через сигнальний `GPIO18` і пошкодить ESP32. Для Реле 2 (насос ~230 В) рекомендовано встановити RC-снаббер (`0.1 мкФ X2 275 В + 100 Ом 1 Вт`).
 
-Датчики DS18B20 підключаються за трипровідною схемою (`VDD → 3V3`), не паразитною.
+### Швидкий старт
 
-## Швидкий старт
-
-1. Встановіть ESPHome (`pip install esphome` або застосунок ESPHome Builder у Home Assistant).
-2. Створіть секрети на основі шаблону:
-
+1. Скопіюйте шаблон секретів та заповніть Wi-Fi / OTA / API ключі:
    ```bash
    cp ESPHome/secrets.yaml.example ESPHome/secrets.yaml
    ```
-
-   Заповніть `wifi_ssid`, `wifi_password`, `ap_password`, `ota_password`, `api_key`. Ключ API генерується командою `openssl rand -base64 32`. Файл `secrets.yaml` у git не потрапляє.
-3. Вкажіть реальні датчики DS18B20, якщо потрібно (за замовчуванням використовуються `index`).
-4. Перевірте та зберіть конфігурацію:
-
+2. Перевірте та прошийте конфігурацію:
    ```bash
-   esphome config ESPHome/kotol.yaml
-   esphome compile ESPHome/kotol.yaml
+   esphome config ESPHome/kotel.yaml
+   esphome run ESPHome/kotel.yaml
    ```
+3. Додайте пристрій **Котел** у Home Assistant.
+4. *(Для Zigbee та вуличної температури)* Скопіюйте [ha_kotel_sensors_package.yaml](ESPHome/ha_kotel_sensors_package.yaml) у `/config/packages/kotel_sensors.yaml` в Home Assistant, вкажіть реальні `entity_id` ваших датчиків та додайте `input_select.kotel_room_sensor` на дашборд.
 
-5. Прошийте плату першого разу через USB, далі — по OTA:
-
-   ```bash
-   esphome run ESPHome/kotol.yaml
-   ```
-
-6. Додайте пристрій **Котел** у Home Assistant (ESPHome → автовиявлення).
-
-> [!NOTE]
-> Конфігурацію перевірено на ESPHome 2026.11.3 (ESP-IDF 5.5.6). Якщо ваша версія не знає плату `nologo_esp32c3_super_mini`, у `kotol.yaml` є запасний варіант `esp32-c3-devkitm-1`.
-
-## Сутності в Home Assistant
-
-| Тип | Сутності |
-|---|---|
-| Налаштування | Задана температура кімнати, Позиція клапана, Година зниження / підвищення температури, Режим регулювання, Цикл регулювання |
-| Моніторинг | Температура води, кімнати, відхідних газів; Відхилення від заданої; Тренд температури; Шкала клапана; Пальник |
-
-Автоматизації в Home Assistant не потрібні.
-
-## Структура репозиторію
+### Структура репозиторію
 
 | Шлях | Призначення |
 |---|---|
-| [ESPHome/kotol.yaml](ESPHome/kotol.yaml) | чинна конфігурація (v3) |
-| [ESPHome/LOGIC_kotol.md](ESPHome/LOGIC_kotol.md) | докладний опис логіки: піни, датчики, цикл, серво, flash, відмінності від оригіналу |
-| [ESPHome/secrets.yaml.example](ESPHome/secrets.yaml.example) | шаблон секретів |
+| [ESPHome/kotel.yaml](ESPHome/kotel.yaml) | Головна конфігурація ESPHome (v4) |
+| `ESPHome/packages/` | Модульні пакети: `sensors.yaml`, `servo.yaml`, `pump.yaml`, `control.yaml`, `display_ui.yaml` |
+| [ESPHome/ha_kotel_sensors_package.yaml](ESPHome/ha_kotel_sensors_package.yaml) | Home Assistant Package для вибору кімнатного (Zigbee) та вуличного датчиків без автоматизацій |
+| [ESPHome/servo_table.csv](ESPHome/servo_table.csv) | Таблиця 26 положень сервопривода (`0` запальник + `1.00..7.00`) |
+| [ESPHome/LOGIC_kotel.md](ESPHome/LOGIC_kotel.md) | Повний технічний опис логіки та схеми підключення (UA / EN) |
+| [ESPHome/secrets.yaml.example](ESPHome/secrets.yaml.example) | Шаблон секретів (`secrets.yaml` у git не потрапляє) |
 
-## Відмінності від Arduino-оригіналу
+---
 
-Повний перелік — у розділі 11 [LOGIC_kotol.md](ESPHome/LOGIC_kotol.md). Коротко:
+## English
 
-- замість ESP-NOW і зовнішнього BME280 кімнатну температуру вимірює DS18B20 на окремій шині;
-- налаштування зберігаються через `restore_value`, а позиція клапана змінюється дією `number.set` (лише так значення потрапляє у flash);
-- рух серво виконує скрипт з `mode: restart` і `servo.detach`, тому змагання за ресурси неможливі.
+Autonomous controller for the **EUROSIT Sit 630** gas boiler valve built on **ESP32-WROOM-32 (38-pin)** and [ESPHome](https://esphome.io). A high-torque servo rotates the gas valve dial based on room temperature, trend damping, time schedule, and optional outdoor weather feed-forward. All control logic (valve, circulation pump, OLED menu + rotary encoder) runs autonomously on the ESP32; Home Assistant is used only for settings, monitoring, and exposing external Zigbee/outdoor sensors via a declarative HA Package (zero HA automations).
 
-## Безпека
+This project evolved from migrating [KBADPO/ESP32_Boiler_Control](https://github.com/KBADPO/ESP32_Boiler_Control) to modular ESPHome.
 
-Проєкт керує газовим обладнанням. Використовуйте його на власний ризик, зберігайте штатну автоматику безпеки котла та перевіряйте роботу після кожної зміни прошивки.
+### Key Features
 
-## Ліцензія
+- **Full autonomy.** All regulation runs locally on ESP32 (`reboot_timeout: 0s` on Wi-Fi and API). On every power-up, the controller enters a safe state: **Manual** mode, physical servo move to **`1` (`1.00`)**, and circulation pump in **Auto** (water-temperature latch).
+- **Modular ESPHome packages (`ESPHome/packages/`):** sensors, servo, pump, control loop, and OLED UI are cleanly separated.
+- **Zigbee room sensor + wired fallback.** Using [ha_kotel_sensors_package.yaml](ESPHome/ha_kotel_sensors_package.yaml), you can switch between multiple Zigbee room sensors directly on the HA dashboard with zero automations and no `secrets.yaml` sensor entries. If the Zigbee sensor becomes `unavailable` or HA/Wi-Fi drops (>30 s), ESP32 seamlessly falls back to the local wired DS18B20.
+- **Circulation pump (Relay 2).** Auto-latches ON once boiler water exceeds `35 °C` (configurable) and runs continuously until manually turned off from Home Assistant or the OLED menu.
+- **Control cycle:** `30` / `60` / `120` / `240 min` (selectable in HA and on OLED).
+- **Outdoor weather feed-forward.** Optional valve pre-adjustment based on outdoor temperature changes (default `±1` step = `±0.25` dial per `∓4 °C`, toggleable and tunable in HA).
+- **Servo table `0..25` ([servo_table.csv](ESPHome/servo_table.csv)).** Calibrated for `DS3235-270`: `0` = pilot (`−90°` below `1`, `2500 us`), `1.00..7.00` = `180°` span (`1833.3..500.0 us`, `0.25` step).
+- **0.96" I2C OLED + bare EC11 encoder.** 3 info pages (rotate), quick blinking edit for target temp or valve position (short click), 8-item settings menu (long press), and 5-minute panel sleep for burn-in protection.
 
-Ліцензію ще не вказано. Додайте файл `LICENSE`, якщо плануєте поширювати проєкт.
+### Hardware Pinout (ESP32-WROOM-32 38-pin, `board: esp32dev`)
+
+| Peripheral | ESP32 GPIO | Notes |
+|---|---|---|
+| 0.96" I2C OLED (SSD1306 128×64) | `GPIO21` (SDA), `GPIO22` (SCL) | 7-bit address `0x3C` (`0x78` PCB marking), powered from `3V3` |
+| Boiler 1-Wire (water + flue gas) | `GPIO16` | 2× DS18B20, 3-wire `3V3`, `4.7 kOhm` pull-up |
+| Room 1-Wire (wired fallback) | `GPIO17` | 1× DS18B20, isolated bus, `2.2–3.3 kOhm` pull-up |
+| DS3235-270 Servo (PWM) | `GPIO18` | LEDC `50 Hz` (`500..2500 us`), **common `GND` with ESP32** |
+| Relay 1 — Servo `+V` power | `GPIO25` | Active LOW, **High-Side COM–NO** (`+6..7.4 V`) |
+| Relay 2 — Circulation pump | `GPIO26` | Active LOW, switches ~230 V phase `L` via COM–NO + **RC snubber** |
+| Bare EC11 Rotary Encoder | `GPIO32` (A), `GPIO33` (B), `GPIO27` (SW) | Internal `INPUT_PULLUP`, common pin to `GND` |
+
+> [!WARNING]
+> Relay 1 must switch **only the positive `+V` rail** of the servo while keeping `GND` permanently shared with ESP32. Low-side (GND) switching can back-power `GPIO18` and damage the MCU. An RC snubber (`0.1 uF X2 275 V + 100 Ohm 1 W`) is strongly recommended across Relay 2 contacts for the ~230 V pump.
+
+### Quick Start
+
+1. Create `ESPHome/secrets.yaml` from the template and fill in Wi-Fi / OTA / API credentials:
+   ```bash
+   cp ESPHome/secrets.yaml.example ESPHome/secrets.yaml
+   ```
+2. Validate and flash:
+   ```bash
+   esphome config ESPHome/kotel.yaml
+   esphome run ESPHome/kotel.yaml
+   ```
+3. Add the discovered **Котел** (`kotel`) device in Home Assistant.
+4. *(Optional Zigbee & outdoor sensors)* Copy [ha_kotel_sensors_package.yaml](ESPHome/ha_kotel_sensors_package.yaml) to `/config/packages/kotel_sensors.yaml` in Home Assistant, fill in your sensor entity IDs, and add `input_select.kotel_room_sensor` to your dashboard.
+
+### Safety Disclaimer
+
+This project interfaces with gas heating equipment. Use at your own risk, always keep the factory safety mechanisms of the EUROSIT Sit 630 valve intact, and verify behavior after every firmware update.

@@ -1,0 +1,585 @@
+# =====================================================================
+# Пакет інтерфейсу: OLED 0.96" I2C (SSD1306 128x64, 0x3C == 0x78 на платі),
+# енкодер EC11 без обв'язки (GPIO32/33/27), меню налаштувань і автогасіння.
+# UI package: OLED 0.96" I2C (SSD1306 128x64, 0x3C == 0x78 PCB marking),
+# bare EC11 rotary encoder (GPIO32/33/27), settings menu & burn-in sleep.
+# =====================================================================
+
+# Шина I2C для дисплея (знизити frequency до 100kHz при довгих дротах)
+# I2C bus for OLED display (lower frequency to 100kHz on long wires)
+i2c:
+  sda: GPIO21
+  scl: GPIO22
+  scan: true
+  frequency: 400kHz
+
+# Шрифти для OLED (шлях задається в substitutions.font_file у kotel.yaml)
+# OLED fonts (path configured via substitutions.font_file in kotel.yaml)
+font:
+  - file: "${font_file}"
+    id: font_sm
+    size: 11
+    glyphs:
+      - " !\"#$%&'()*+,-./0123456789:;<=>?@"
+      - "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`"
+      - "abcdefghijklmnopqrstuvwxyz{|}~"
+      - "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ"
+      - "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+      - "°±↑↓→←•"
+  - file: "${font_file}"
+    id: font_md
+    size: 14
+    glyphs:
+      - " +-./0123456789:%*"
+      - "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ"
+      - "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+      - "°±↑↓→←"
+  - file: "${font_file}"
+    id: font_lg
+    size: 26
+    glyphs:
+      - " +-.0123456789°↑↓→"
+      - "ЗАП"
+
+globals:
+  # ui_state: 0 = перегляд / view, 1 = ред. цільової Т / edit target,
+  #           2 = ред. клапана / edit valve, 3 = меню / settings menu
+  - id: ui_state
+    type: int
+    initial_value: '0'
+  - id: ui_page                   # 0 = Кімната / Room, 1 = Котел / Boiler, 2 = Стан / Status
+    type: int
+    initial_value: '0'
+  - id: menu_idx                  # Пункт меню 0..7 / Menu item index 0..7
+    type: int
+    initial_value: '0'
+  - id: menu_editing              # true = редагування значення в меню / Editing menu value
+    type: bool
+    initial_value: 'false'
+  - id: edit_temp_zad             # Буфер редагування цільової Т / Edit buffer for target temp
+    type: float
+    initial_value: '24.0'
+  - id: edit_valve_pos            # Буфер редагування позиції клапана (0..25) / Edit buffer for valve
+    type: int
+    initial_value: '1'
+  - id: edit_menu_int             # Буфер редагування цілого пункту меню / Edit buffer for menu item
+    type: int
+    initial_value: '0'
+  - id: ui_idle_sec               # Лічильник бездіяльності (30 с вихід, 300 с сон) / Idle seconds
+    type: int
+    initial_value: '0'
+  - id: oled_sleeping             # true = OLED вимкнений від вигоряння / OLED panel off
+    type: bool
+    initial_value: 'false'
+  - id: ui_blink                  # Прапорець блимання (500 мс) / Blink toggle (500 ms)
+    type: bool
+    initial_value: 'true'
+  # Запит застосування змін через number.set / select.set_index
+  # Pending UI commit command via number.set / select.set_index:
+  # 0 = none, 1 = temp_zad, 2 = valve_position, 3 = mode_select, 4 = pump_mode,
+  # 5 = pump_on_temp, 6 = cycle_select, 7 = hour_down, 8 = hour_up, 9 = room_source
+  - id: ui_apply_cmd
+    type: int
+    initial_value: '0'
+  - id: ui_apply_val
+    type: float
+    initial_value: '0.0'
+
+# Енкодер EC11 без зовнішньої обв'язки (INPUT_PULLUP, спільний -> GND).
+# Якщо напрям зворотний — поміняйте GPIO32 та GPIO33 місцями.
+# Bare EC11 rotary encoder (internal INPUT_PULLUP, common -> GND).
+# Swap GPIO32 and GPIO33 if rotation direction is inverted.
+sensor:
+  - platform: rotary_encoder
+    id: enc_rot
+    internal: true
+    pin_a:
+      number: GPIO32
+      mode:
+        input: true
+        pullup: true
+    pin_b:
+      number: GPIO33
+      mode:
+        input: true
+        pullup: true
+    resolution: 1
+    publish_initial_value: false
+    on_clockwise:
+      - script.execute:
+          id: ui_on_rotate
+          dir: 1
+    on_anticlockwise:
+      - script.execute:
+          id: ui_on_rotate
+          dir: -1
+
+# Тактова кнопка енкодера EC11 (INPUT_PULLUP + програмний дебаунс 30 мс)
+# EC11 push button (internal INPUT_PULLUP + 30 ms software debounce)
+binary_sensor:
+  - platform: gpio
+    id: enc_btn
+    internal: true
+    pin:
+      number: GPIO27
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+    filters:
+      - delayed_on_off: 30ms
+    on_multi_click:
+      # Короткий клік (<650 мс) / Short click (<650 ms)
+      - timing:
+          - ON for at most 650ms
+          - OFF for at least 50ms
+        then:
+          - script.execute: ui_on_short_press
+      # Довге натискання (>=700 мс) / Long press (>=700 ms)
+      - timing:
+          - ON for at least 700ms
+        then:
+          - script.execute: ui_on_long_press
+
+# OLED 0.96" I2C (SSD1306 128x64). 0x78 на платі (8-біт) == 0x3C (7-біт I2C).
+# OLED 0.96" I2C (SSD1306 128x64). 0x78 PCB label (8-bit) == 0x3C (7-bit I2C).
+display:
+  - platform: ssd1306_i2c
+    id: oled_display
+    model: "SSD1306 128x64"
+    address: 0x3C
+    contrast: 80%
+    update_interval: 500ms
+    lambda: |-
+      int mode = (int) id(mode_select).active_index().value_or(0);
+      bool pump_on = id(pump_relay).state;
+      bool burning = id(gas_burning);
+      bool wifi_ok = wifi::global_wifi_component->is_connected();
+      float room = id(active_room_temp);
+      int room_src = id(active_room_source);
+      float water = id(temp_water_sensor).state;
+      float gas = id(temp_gas_sensor).state;
+      float zad_base = id(temp_zad).state;
+      float zad_eff = zad_base + id(zad_shift);
+      int pos = (int) lroundf(id(valve_position).state);
+      if (pos < 0) pos = 0;
+      if (pos > 25) pos = 25;
+
+      auto fmt_valve = [](int p, char *buf, size_t n) {
+        if (p <= 0) snprintf(buf, n, "Зап");
+        else snprintf(buf, n, "%.2f", p / 4.0f + 0.75f);
+      };
+
+      // --- Статус-бар (y = 0..15) / Top status bar (y = 0..15) ---
+      const char *mode_short = "РУЧН";
+      if (mode == 1) mode_short = "АВТО";
+      else if (mode == 2) mode_short = "А±0.5";
+      else if (mode == 3) mode_short = "А±1.0";
+      it.print(0, 1, id(font_sm), mode_short);
+
+      // Індикатор пальника (трикутник) / Burner flame triangle indicator
+      if (burning) {
+        it.filled_triangle(45, 11, 49, 2, 53, 11);
+      } else {
+        it.triangle(45, 11, 49, 2, 53, 11);
+      }
+
+      // Стан насоса / Pump state
+      it.print(59, 1, id(font_sm), pump_on ? "Н:ВКЛ" : "Н:---");
+
+      // Індикатор Wi-Fi / Wi-Fi bars or cross
+      if (wifi_ok) {
+        it.filled_rectangle(115, 9, 3, 3);
+        it.filled_rectangle(119, 6, 3, 6);
+        it.filled_rectangle(123, 3, 3, 9);
+      } else {
+        it.line(118, 4, 125, 11);
+        it.line(125, 4, 118, 11);
+      }
+      it.line(0, 15, 127, 15);
+
+      // --- РЕЖИМ 1: Редагування цільової Т / Mode 1: Edit target temperature ---
+      if (id(ui_state) == 1) {
+        it.print(4, 18, id(font_sm), "ЦІЛЬОВА ТЕМПЕРАТУРА:");
+        if (id(ui_blink)) {
+          it.printf(26, 30, id(font_lg), "%.1f°", id(edit_temp_zad));
+        }
+        it.print(0, 53, id(font_sm), "Клік: ОК   Довго: СКАС");
+        return;
+      }
+
+      // --- РЕЖИМ 2: Редагування клапана / Mode 2: Edit valve position ---
+      if (id(ui_state) == 2) {
+        it.print(4, 18, id(font_sm), "ПОЛОЖЕННЯ КЛАПАНА:");
+        if (id(ui_blink)) {
+          if (id(edit_valve_pos) == 0) {
+            it.print(28, 30, id(font_lg), "0 ЗАП");
+          } else {
+            it.printf(34, 30, id(font_lg), "%.2f", id(edit_valve_pos) / 4.0f + 0.75f);
+          }
+        }
+        it.print(0, 53, id(font_sm), "Клік: ОК   Довго: СКАС");
+        return;
+      }
+
+      // --- РЕЖИМ 3: Меню налаштувань (8 пунктів) / Mode 3: Settings menu (8 items) ---
+      if (id(ui_state) == 3) {
+        const int total_items = 8;
+        int cur = id(menu_idx);
+        int top = cur - 1;
+        if (top < 0) top = 0;
+        if (top > total_items - 3) top = total_items - 3;
+
+        for (int row = 0; row < 3; row++) {
+          int idx = top + row;
+          int y = 18 + row * 15;
+          bool selected = (idx == cur);
+          bool editing_here = (selected && id(menu_editing));
+
+          const char *label = "";
+          char val_buf[20] = "";
+          int v_show = editing_here ? id(edit_menu_int) : -1;
+
+          if (idx == 0) {
+            label = "Режим";
+            int m = (v_show >= 0) ? v_show : mode;
+            const char *opts[4] = {"Ручн", "Авто", "А±0.5", "А±1.0"};
+            snprintf(val_buf, sizeof(val_buf), "%s", opts[(m >= 0 && m <= 3) ? m : 0]);
+          } else if (idx == 1) {
+            label = "Насос";
+            int pm = (v_show >= 0) ? v_show : (int) id(pump_mode).active_index().value_or(0);
+            const char *opts[3] = {"Авто", "Увімк", "Вимк"};
+            snprintf(val_buf, sizeof(val_buf), "%s", opts[(pm >= 0 && pm <= 2) ? pm : 0]);
+          } else if (idx == 2) {
+            label = "Поріг нас.";
+            int thr = (v_show >= 0) ? v_show : (int) lroundf(id(pump_on_temp).state);
+            snprintf(val_buf, sizeof(val_buf), "%d°C", thr);
+          } else if (idx == 3) {
+            label = "Цикл";
+            int ci = (v_show >= 0) ? v_show : (int) id(cycle_select).active_index().value_or(1);
+            const char *opts[4] = {"30 хв", "60 хв", "120 хв", "240 хв"};
+            snprintf(val_buf, sizeof(val_buf), "%s", opts[(ci >= 0 && ci <= 3) ? ci : 1]);
+          } else if (idx == 4) {
+            label = "Зниж. з";
+            int hd = (v_show >= 0) ? v_show : (int) lroundf(id(hour_down).state);
+            snprintf(val_buf, sizeof(val_buf), "%02d:00", hd);
+          } else if (idx == 5) {
+            label = "Підв. з";
+            int hu = (v_show >= 0) ? v_show : (int) lroundf(id(hour_up).state);
+            snprintf(val_buf, sizeof(val_buf), "%02d:00", hu);
+          } else if (idx == 6) {
+            label = "Датчик";
+            int rs = (v_show >= 0) ? v_show : (int) id(room_source_select).active_index().value_or(0);
+            snprintf(val_buf, sizeof(val_buf), "%s", (rs == 0) ? "Zigbee" : "Провід");
+          } else {
+            label = "← Вихід";
+          }
+
+          if (selected) it.print(0, y, id(font_sm), ">");
+          it.print(9, y, id(font_sm), label);
+          if (val_buf[0] != '\0' && (!editing_here || id(ui_blink))) {
+            it.print(126, y, id(font_sm), TextAlign::TOP_RIGHT, val_buf);
+          }
+        }
+        return;
+      }
+
+      // --- РЕЖИМ 0: Інформаційні сторінки 1..3 / Mode 0: Info pages 1..3 ---
+      char vbuf[12];
+      fmt_valve(pos, vbuf, sizeof(vbuf));
+
+      if (id(ui_page) == 0) {
+        // Сторінка 1/3: Кімната + джерело ZB/ПР + ціль або клапан / Page 1/3: Room
+        if (std::isnan(room)) {
+          it.print(0, 18, id(font_lg), "--.-°");
+        } else {
+          it.printf(0, 18, id(font_lg), "%.1f°", room);
+        }
+        if (!std::isnan(room) && !id(flag_temp_room_old)) {
+          float tr = room - id(temp_room_old);
+          const char *arr = "→";
+          if (tr > 0.05f) arr = "↑";
+          else if (tr < -0.05f) arr = "↓";
+          it.print(86, 20, id(font_md), arr);
+        }
+        it.print(126, 18, id(font_sm), TextAlign::TOP_RIGHT, "1/3");
+        const char *src_tag = "--";
+        if (room_src == 2) src_tag = "ZB";
+        else if (room_src == 1) src_tag = "ПР";
+        it.print(126, 31, id(font_sm), TextAlign::TOP_RIGHT, src_tag);
+
+        if (mode != 0) {
+          if (id(zad_shift) < -0.01f) {
+            it.printf(0, 48, id(font_md), "Ц:%.1f°↓", zad_eff);
+          } else {
+            it.printf(0, 48, id(font_md), "Ц:%.1f°", zad_eff);
+          }
+          it.printf(127, 48, id(font_md), TextAlign::TOP_RIGHT,
+                    id(servo_busy) ? "К:%s*" : "К:%s", vbuf);
+        } else {
+          it.printf(0, 48, id(font_md), id(servo_busy) ? "Кл:%s*" : "Кл:%s", vbuf);
+          if (std::isnan(water)) {
+            it.print(127, 48, id(font_md), TextAlign::TOP_RIGHT, "В:--°");
+          } else {
+            it.printf(127, 48, id(font_md), TextAlign::TOP_RIGHT, "В:%.0f°", water);
+          }
+        }
+      } else if (id(ui_page) == 1) {
+        // Сторінка 2/3: Котел (вода, димохід, пальник, насос) / Page 2/3: Boiler
+        it.print(126, 17, id(font_sm), TextAlign::TOP_RIGHT, "2/3");
+        if (std::isnan(water)) it.print(0, 18, id(font_md), "Вода: --.- °C");
+        else it.printf(0, 18, id(font_md), "Вода: %.1f°C", water);
+        if (std::isnan(gas)) it.print(0, 34, id(font_md), "Дим:  --.- °C");
+        else it.printf(0, 34, id(font_md), "Дим:  %.1f°C", gas);
+        it.printf(0, 52, id(font_sm), "Пальн:%s", burning ? "ГОР" : "СТОП");
+        it.printf(127, 52, id(font_sm), TextAlign::TOP_RIGHT,
+                  "Нас:%s", pump_on ? "ВКЛ" : "ВИМК");
+      } else {
+        // Сторінка 3/3: Діагностика + вулична Т / Page 3/3: Diagnostics & outdoor temp
+        it.print(126, 17, id(font_sm), TextAlign::TOP_RIGHT, "3/3");
+        it.printf(0, 18, id(font_sm), "Клапан: %s (поз.%d)", vbuf, pos);
+        float dif = (!std::isnan(room) && !std::isnan(zad_eff)) ? (room - zad_eff) : NAN;
+        float tr = (!std::isnan(room) && !id(flag_temp_room_old)) ? (room - id(temp_room_old)) : NAN;
+        if (!std::isnan(dif) && !std::isnan(tr)) {
+          it.printf(0, 31, id(font_sm), "Відх:%+.2f° Тр:%+.2f°", dif, tr);
+        } else {
+          it.print(0, 31, id(font_sm), "Відх:--   Тр:--");
+        }
+        int cyc = atoi(id(cycle_select).current_option().c_str());
+        float out_t = id(temp_outdoor_ha).state;
+        bool out_ok = (id(ha_offline_sec) < 30) && !std::isnan(out_t);
+        if (out_ok) {
+          it.printf(0, 42, id(font_sm), "Ц:%d хв Вул:%.0f°", cyc, out_t);
+        } else {
+          int thr = (int) lroundf(id(pump_on_temp).state);
+          it.printf(0, 42, id(font_sm), "Цикл:%d хв  Пор:%d°", cyc, thr);
+        }
+        it.print(0, 53, id(font_sm), "Клік:ред  Довго:меню");
+      }
+
+# Скрипти обробки енкодера та збереження налаштувань / Encoder & UI commit scripts
+script:
+  - id: ui_apply_pending
+    mode: queued
+    then:
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 1;
+          then:
+            - number.set:
+                id: temp_zad
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 2;
+          then:
+            - number.set:
+                id: valve_position
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 3;
+          then:
+            - select.set_index:
+                id: mode_select
+                index: !lambda return (int) lroundf(id(ui_apply_val));
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 4;
+          then:
+            - select.set_index:
+                id: pump_mode
+                index: !lambda return (int) lroundf(id(ui_apply_val));
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 5;
+          then:
+            - number.set:
+                id: pump_on_temp
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 6;
+          then:
+            - select.set_index:
+                id: cycle_select
+                index: !lambda return (int) lroundf(id(ui_apply_val));
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 7;
+          then:
+            - number.set:
+                id: hour_down
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 8;
+          then:
+            - number.set:
+                id: hour_up
+                value: !lambda return id(ui_apply_val);
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) == 9;
+          then:
+            - select.set_index:
+                id: room_source_select
+                index: !lambda return (int) lroundf(id(ui_apply_val));
+      - lambda: |-
+          id(ui_apply_cmd) = 0;
+      - component.update: oled_display
+
+  - id: ui_on_rotate
+    parameters:
+      dir: int
+    then:
+      - lambda: |-
+          id(ui_idle_sec) = 0;
+          if (id(oled_sleeping)) {
+            id(oled_sleeping) = false;
+            id(oled_display).turn_on();
+            return;  // Перший поворот лише будить OLED / First turn only wakes OLED
+          }
+          id(ui_blink) = true;
+
+          if (id(ui_state) == 0) {
+            int p = id(ui_page) + dir;
+            if (p < 0) p = 2;
+            if (p > 2) p = 0;
+            id(ui_page) = p;
+          } else if (id(ui_state) == 1) {
+            float t = roundf((id(edit_temp_zad) + dir * 0.1f) * 10.0f) / 10.0f;
+            if (t < 15.0f) t = 15.0f;
+            if (t > 30.0f) t = 30.0f;
+            id(edit_temp_zad) = t;
+          } else if (id(ui_state) == 2) {
+            int v = id(edit_valve_pos) + dir;
+            if (v < 0) v = 0;
+            if (v > 25) v = 25;
+            id(edit_valve_pos) = v;
+          } else if (id(ui_state) == 3) {
+            if (!id(menu_editing)) {
+              int m = id(menu_idx) + dir;
+              if (m < 0) m = 7;
+              if (m > 7) m = 0;
+              id(menu_idx) = m;
+            } else {
+              int v = id(edit_menu_int) + dir;
+              int idx = id(menu_idx);
+              if (idx == 0) { if (v < 0) v = 3; if (v > 3) v = 0; }
+              else if (idx == 1) { if (v < 0) v = 2; if (v > 2) v = 0; }
+              else if (idx == 2) { if (v < 20) v = 20; if (v > 60) v = 60; }
+              else if (idx == 3) { if (v < 0) v = 3; if (v > 3) v = 0; }
+              else if (idx == 4 || idx == 5) { if (v < 0) v = 23; if (v > 23) v = 0; }
+              else if (idx == 6) { if (v < 0) v = 1; if (v > 1) v = 0; }
+              id(edit_menu_int) = v;
+            }
+          }
+      - component.update: oled_display
+
+  - id: ui_on_short_press
+    then:
+      - lambda: |-
+          id(ui_idle_sec) = 0;
+          if (id(oled_sleeping)) {
+            id(oled_sleeping) = false;
+            id(oled_display).turn_on();
+            return;  // Перший клік лише будить OLED / First click only wakes OLED
+          }
+          id(ui_blink) = true;
+
+          if (id(ui_state) == 0) {
+            int mode = (int) id(mode_select).active_index().value_or(0);
+            if (mode == 0) {
+              float st = id(valve_position).state;
+              int p = std::isnan(st) ? 1 : (int) lroundf(st);
+              if (p < 0) p = 0;
+              if (p > 25) p = 25;
+              id(edit_valve_pos) = p;
+              id(ui_state) = 2;
+            } else {
+              float tz = id(temp_zad).state;
+              if (std::isnan(tz)) tz = 24.0f;
+              id(edit_temp_zad) = roundf(tz * 10.0f) / 10.0f;
+              id(ui_state) = 1;
+            }
+          } else if (id(ui_state) == 1) {
+            id(ui_apply_val) = id(edit_temp_zad);
+            id(ui_apply_cmd) = 1;
+            id(ui_state) = 0;
+          } else if (id(ui_state) == 2) {
+            id(ui_apply_val) = (float) id(edit_valve_pos);
+            id(ui_apply_cmd) = 2;
+            id(ui_state) = 0;
+          } else if (id(ui_state) == 3) {
+            int idx = id(menu_idx);
+            if (idx == 7) {
+              id(menu_editing) = false;
+              id(ui_state) = 0;
+              id(ui_page) = 0;
+            } else if (!id(menu_editing)) {
+              if (idx == 0) id(edit_menu_int) = (int) id(mode_select).active_index().value_or(0);
+              else if (idx == 1) id(edit_menu_int) = (int) id(pump_mode).active_index().value_or(0);
+              else if (idx == 2) id(edit_menu_int) = (int) lroundf(id(pump_on_temp).state);
+              else if (idx == 3) id(edit_menu_int) = (int) id(cycle_select).active_index().value_or(1);
+              else if (idx == 4) id(edit_menu_int) = (int) lroundf(id(hour_down).state);
+              else if (idx == 5) id(edit_menu_int) = (int) lroundf(id(hour_up).state);
+              else if (idx == 6) id(edit_menu_int) = (int) id(room_source_select).active_index().value_or(0);
+              id(menu_editing) = true;
+            } else {
+              id(ui_apply_val) = (float) id(edit_menu_int);
+              id(ui_apply_cmd) = idx + 3;
+              id(menu_editing) = false;
+            }
+          }
+      - if:
+          condition:
+            lambda: return id(ui_apply_cmd) != 0;
+          then:
+            - script.execute: ui_apply_pending
+          else:
+            - component.update: oled_display
+
+  - id: ui_on_long_press
+    then:
+      - lambda: |-
+          id(ui_idle_sec) = 0;
+          if (id(oled_sleeping)) {
+            id(oled_sleeping) = false;
+            id(oled_display).turn_on();
+            return;
+          }
+          if (id(ui_state) == 0) {
+            id(menu_idx) = 0;
+            id(menu_editing) = false;
+            id(ui_state) = 3;
+          } else {
+            id(menu_editing) = false;
+            id(ui_state) = 0;
+            id(ui_page) = 0;
+          }
+      - component.update: oled_display
+
+# Таймери інтерфейсу OLED (блимання 500 мс, автовихід 30 с, сон 5 хв)
+# OLED UI timers (500 ms blink, 30 s menu timeout, 5 min panel sleep)
+interval:
+  - interval: 500ms
+    then:
+      - lambda: |-
+          id(ui_blink) = !id(ui_blink);
+
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(ui_idle_sec) < 1000) {
+            id(ui_idle_sec) += 1;
+          }
+          if (id(ui_state) != 0 && id(ui_idle_sec) >= 30) {
+            id(ui_state) = 0;
+            id(menu_editing) = false;
+            id(ui_page) = 0;
+          }
+          if (!id(oled_sleeping) && id(ui_idle_sec) >= 300) {
+            id(oled_sleeping) = true;
+            id(oled_display).turn_off();
+          }

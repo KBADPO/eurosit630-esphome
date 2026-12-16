@@ -1,0 +1,87 @@
+# =====================================================================
+# Home Assistant Package: вибір кімнатного (Zigbee) та вуличного датчиків
+# для регулятора котла ESPHome (ESPHome/kotel.yaml).
+# БЕЗ автоматизацій у HA — уся логіка регулювання працює на ESP32!
+#
+# Home Assistant Package: room (Zigbee) & outdoor temperature sensor
+# selector for the ESPHome boiler controller (ESPHome/kotel.yaml).
+# ZERO HA automations — all control logic runs autonomously on ESP32!
+#
+# Встановлення / Installation:
+#   1. У /config/configuration.yaml додайте / Add to configuration.yaml:
+#        homeassistant:
+#          packages: !include_dir_named packages
+#   2. Скопіюйте цей файл у /config/packages/kotel_sensors.yaml
+#      Copy this file to /config/packages/kotel_sensors.yaml
+#   3. Замініть приклади sensor.* нижче на реальні entity_id ваших датчиків.
+#      Replace the example sensor.* entity IDs below with your actual sensors.
+#   4. Перезавантажте HA (або Template + Input Select) та додайте
+#      input_select.kotel_room_sensor на дашборд для вибору кімнати в 1 клік.
+#      Reload HA and add input_select.kotel_room_sensor to your dashboard.
+# =====================================================================
+
+input_select:
+  kotel_room_sensor:
+    name: "Котел: кімнатний датчик"
+    icon: mdi:home-thermometer
+    options:
+      - "Спальня"
+      - "Вітальня"
+      - "Дитяча"
+    initial: "Спальня"
+
+template:
+  - sensor:
+      # Активний Zigbee-датчик кімнати -> підписано ESPHome (temp_room_ha).
+      # Якщо обраний датчик став unavailable/unknown, цей сенсор теж стає
+      # unavailable, і ESP32 миттєво переходить на провідний DS18B20.
+      # Active Zigbee room sensor -> subscribed by ESPHome (temp_room_ha).
+      # When the selected sensor becomes unavailable/unknown, this sensor
+      # becomes unavailable too, and ESP32 immediately falls back to wired DS18B20.
+      - name: "Котел: кімнатна температура (HA)"
+        unique_id: kotel_room_temp_ha
+        default_entity_id: sensor.kotel_room_temp_ha
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: >-
+          {% set map = {
+            'Спальня':  'sensor.zigbee_bedroom_temperature',
+            'Вітальня': 'sensor.zigbee_livingroom_temperature',
+            'Дитяча':   'sensor.zigbee_kidsroom_temperature'
+          } %}
+          {% set ent = map.get(states('input_select.kotel_room_sensor'), '') %}
+          {{ states(ent) | float }}
+        availability: >-
+          {% set map = {
+            'Спальня':  'sensor.zigbee_bedroom_temperature',
+            'Вітальня': 'sensor.zigbee_livingroom_temperature',
+            'Дитяча':   'sensor.zigbee_kidsroom_temperature'
+          } %}
+          {% set ent = map.get(states('input_select.kotel_room_sensor'), '') %}
+          {{ ent != '' and is_number(states(ent)) }}
+
+      # Вулична температура -> підписано ESPHome (temp_outdoor_ha) для ПЗА.
+      # Підтримує як вуличний sensor.*, так і weather.* (атрибут temperature).
+      # Outdoor temperature -> subscribed by ESPHome (temp_outdoor_ha) for feed-forward.
+      # Supports both an outdoor sensor.* and weather.* (temperature attribute).
+      - name: "Котел: вулична температура (HA)"
+        unique_id: kotel_outdoor_temp_ha
+        default_entity_id: sensor.kotel_outdoor_temp_ha
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: >-
+          {% set src = 'weather.forecast_home' %}
+          {% if src.startswith('weather.') %}
+            {{ state_attr(src, 'temperature') | float }}
+          {% else %}
+            {{ states(src) | float }}
+          {% endif %}
+        availability: >-
+          {% set src = 'weather.forecast_home' %}
+          {% if src.startswith('weather.') %}
+            {{ is_number(state_attr(src, 'temperature')) }}
+          {% else %}
+            {{ is_number(states(src)) }}
+          {% endif %}

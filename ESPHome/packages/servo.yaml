@@ -1,0 +1,124 @@
+# =====================================================================
+# Пакет сервоприводу: LEDC PWM (GPIO18), Реле 1 High-Side +V (GPIO25),
+# таблиця імпульсів 0..25 (ESPHome/servo_table.csv), неблокуючий рух.
+# Servo package: LEDC PWM (GPIO18), Relay 1 High-Side +V (GPIO25),
+# pulse table 0..25 (ESPHome/servo_table.csv), non-blocking actuation.
+# =====================================================================
+
+globals:
+  - id: last_sent_position        # -1 на старті -> примусовий поворот у 1 / -1 on boot -> force move to 1
+    type: int
+    initial_value: '-1'
+  - id: target_level              # Рівень серво (-1..1) / Servo level (-1..1)
+    type: float
+    initial_value: '0.3333'
+  - id: move_pending              # Прапорець повороту / Pending move flag
+    type: bool
+    initial_value: 'false'
+  - id: servo_busy                # true поки Реле 1 подає +V на серво / true while Relay 1 powers servo
+    type: bool
+    initial_value: 'false'
+
+# Позиція клапана 0..25 (0 = запальник, 1..25 = 1.00..7.00 по 0.25).
+# При подачі живлення завжди виставляється 1 (restore_value: false).
+# Valve position 0..25 (0 = pilot, 1..25 = 1.00..7.00 in 0.25 steps).
+# Always resets to 1 on power-up (restore_value: false).
+number:
+  - platform: template
+    name: "Позиція клапана"
+    id: valve_position
+    min_value: 0
+    max_value: 25
+    step: 1
+    initial_value: 1
+    mode: box
+    optimistic: true
+    restore_value: false
+
+# Сигнал ШІМ 50 Гц для серво DS3235-270 (спільний GND із ESP32!)
+# 50 Hz PWM signal for DS3235-270 servo (must share GND with ESP32!)
+output:
+  - platform: ledc
+    pin: GPIO18
+    frequency: 50Hz
+    id: servo_pwm
+
+servo:
+  - output: servo_pwm
+    id: main_servo
+    # Повний діапазон 500..2500 мкс (2.5% / 7.5% / 12.5% при 50 Гц) під 270°.
+    # Full 500..2500 us range (2.5% / 7.5% / 12.5% at 50 Hz) for 270 deg travel.
+    min_level: 2.5%
+    idle_level: 7.5%
+    max_level: 12.5%
+
+# Реле 1: High-Side комутація +V (+6..7.4 В) серво (COM-NO), Active LOW.
+# УВАГА: розривати GND серво заборонено! Керує лише script servo_move.
+# Relay 1: High-Side +V (+6..7.4 V) switching (COM-NO), Active LOW.
+# WARNING: never switch servo GND! Controlled exclusively by script servo_move.
+switch:
+  - platform: gpio
+    internal: true
+    id: servo_power_key
+    pin: GPIO25
+    inverted: true
+    restore_mode: ALWAYS_OFF
+
+# Привід серво (mode: restart виключає race condition + servo.detach наприкінці)
+# Servo actuator (mode: restart prevents race conditions + servo.detach at end)
+script:
+  - id: servo_move
+    mode: restart
+    then:
+      - lambda: |-
+          id(move_pending) = false;
+          id(servo_busy) = true;
+          id(main_servo).write(id(target_level));
+      - delay: 500ms
+      - switch.turn_on: servo_power_key    # Реле 1 УВІМК / Relay 1 ON
+      - delay: 5s
+      - switch.turn_off: servo_power_key   # Реле 1 ВИМК (можна крутити вручну) / Relay 1 OFF (manual turn ok)
+      - servo.detach: main_servo           # Стоп ШІМ на GPIO18 / Stop PWM on GPIO18
+      - lambda: |-
+          id(servo_busy) = false;
+
+# Синхронізація серво кожні 500 мс / Servo sync every 500 ms
+interval:
+  - interval: 500ms
+    then:
+      - lambda: |-
+          float st = id(valve_position).state;
+          if (std::isnan(st)) return;
+          int pos = (int) lroundf(st);
+          if (pos < 0) pos = 0;
+          if (pos > 25) pos = 25;
+          if (pos == id(last_sent_position)) return;
+          id(last_sent_position) = pos;
+
+          // Таблиця імпульсів (ESPHome/servo_table.csv, 26 позицій 0..25):
+          //   0 = запальник (-90° від 1) -> 2500.0 мкс (0.0°)
+          //   1..25 = поділки 1.00..7.00 (хід 180°, крок 0.25 = 7.5° = 55.56 мкс)
+          //   7.00 = 500.0 мкс (270.0°, без запасу)
+          // Pulse table (ESPHome/servo_table.csv, 26 positions 0..25):
+          //   0 = pilot (-90 deg from 1) -> 2500.0 us (0.0 deg)
+          //   1..25 = dial 1.00..7.00 (180 deg span, 0.25 step = 7.5 deg = 55.56 us)
+          //   7.00 = 500.0 us (270.0 deg, no extra margin)
+          static const float us_table[26] = {
+            2500.0f,
+            1833.3f, 1777.8f, 1722.2f, 1666.7f,
+            1611.1f, 1555.6f, 1500.0f, 1444.4f,
+            1388.9f, 1333.3f, 1277.8f, 1222.2f,
+            1166.7f, 1111.1f, 1055.6f, 1000.0f,
+             944.4f,  888.9f,  833.3f,  777.8f,
+             722.2f,  666.7f,  611.1f,  555.6f,
+             500.0f
+          };
+          float us = us_table[pos];
+          id(target_level) = (us - 1500.0f) / 1000.0f;
+          id(move_pending) = true;
+      - if:
+          condition:
+            lambda: |-
+              return id(move_pending);
+          then:
+            - script.execute: servo_move

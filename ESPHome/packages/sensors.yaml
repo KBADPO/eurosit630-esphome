@@ -1,0 +1,265 @@
+# =====================================================================
+# Пакет датчиків: 1-Wire DS18B20, зовнішні HA сенсори (Zigbee + вулиця),
+# автоматичний перехід на провідний резерв, детектор пальника, моніторинг.
+# Sensors package: 1-Wire DS18B20, external HA sensors (Zigbee + outdoor),
+# automatic fallback to wired sensor, burner detector, monitoring sensors.
+# =====================================================================
+
+globals:
+  - id: temp_room_old             # База тренду на початок циклу / Trend baseline at cycle start
+    type: float
+    initial_value: '0.0'
+  - id: flag_temp_room_old        # Прапорець ініціалізації бази / Trend baseline init flag
+    type: bool
+    initial_value: 'true'
+  - id: temp_gas_old              # Попередня Т відхідних газів / Previous flue gas temperature
+    type: float
+    initial_value: '0.0'
+  - id: gas_burning               # Стан пальника / Burner state (true = burning)
+    type: bool
+    initial_value: 'false'
+  - id: ha_offline_sec            # Секунди без API HA (999 на старті) / Seconds without HA API
+    type: int
+    initial_value: '999'
+  - id: active_room_source        # 0 = немає, 1 = провідний, 2 = Zigbee (HA) / Active room source
+    type: int
+    initial_value: '0'
+  - id: active_room_temp          # Активна кімнатна Т / Active room temperature for control & OLED
+    type: float
+    initial_value: 'NAN'
+  - id: temp_outdoor_base         # Базова вулична Т для ПЗА / Outdoor baseline for weather feed-forward
+    type: float
+    initial_value: '0.0'
+  - id: flag_temp_outdoor_base    # Ініціалізація бази вуличної Т / Outdoor baseline init flag
+    type: bool
+    initial_value: 'true'
+
+# =====================================================================
+# Дві ізольовані шини 1-Wire (трипровідне живлення VDD -> 3V3):
+#   - GPIO16 (ds_bus): вода + димохід на котлі, підтяжка 4.7 кОм до 3V3;
+#   - GPIO17 (ds_bus_room): виносний датчик кімнати, підтяжка 2.2-3.3 кОм до 3V3.
+# Two isolated 1-Wire buses (3-wire power VDD -> 3V3):
+#   - GPIO16 (ds_bus): boiler water + flue gas, 4.7 kOhm pull-up to 3V3;
+#   - GPIO17 (ds_bus_room): remote wired room sensor, 2.2-3.3 kOhm pull-up to 3V3.
+# =====================================================================
+one_wire:
+  - platform: gpio
+    pin: GPIO16
+    id: ds_bus
+  - platform: gpio
+    pin: GPIO17
+    id: ds_bus_room
+
+sensor:
+  # Температура води в котлі (GPIO16) / Boiler water temperature (GPIO16)
+  # Після першої прошивки замініть index на реальний address (закінчується на 28).
+  # After first flash, replace index with the real address (ends with 28 in little-endian).
+  - platform: dallas_temp
+    one_wire_id: ds_bus
+    index: 0
+    name: "Температура води"
+    id: temp_water_sensor
+    resolution: 12                # 0.0625 °C (~750 мс конверсія / ~750 ms conversion)
+    update_interval: 10s
+    on_value:
+      - lambda: |-
+          // Засувка насоса у режимі Авто (індекс 0): вода > порогу -> увімкнути постійно.
+          // Pump latch in Auto mode (index 0): water > threshold -> turn on permanently.
+          if (std::isnan(x)) return;
+          int pmode = (int) id(pump_mode).active_index().value_or(0);
+          if (pmode == 0 && !id(pump_latched)) {
+            float thr = id(pump_on_temp).state;
+            if (std::isnan(thr)) thr = 35.0f;
+            if (x > thr) {
+              id(pump_latched) = true;
+              id(pump_relay).turn_on();
+            }
+          }
+
+  # Провідний кімнатний датчик DS18B20 (GPIO17) / Wired room DS18B20 sensor (GPIO17)
+  - platform: dallas_temp
+    one_wire_id: ds_bus_room
+    index: 0
+    name: "Температура кімнати (провідний)"
+    id: temp_room_sensor
+    resolution: 12                # Крок 0.0625 °C / 0.0625 °C step
+    update_interval: 15s
+
+  # Температура відхідних газів (димохід, GPIO16) / Flue gas temperature (GPIO16)
+  - platform: dallas_temp
+    one_wire_id: ds_bus
+    index: 1
+    name: "Температура відхідних газів"
+    id: temp_gas_sensor
+    resolution: 9                 # Крок 0.5 °C без шуму АЦП / 0.5 °C step, no ADC jitter
+    update_interval: 2s
+    on_value:
+      - lambda: |-
+          // Детектор пальника із захистом від NAN / Burner detector with NAN protection
+          if (std::isnan(x)) {
+            id(gas_burning) = false;
+            return;
+          }
+          if (x > id(temp_gas_old) && x >= 40.0f)     id(gas_burning) = true;
+          else if (x < id(temp_gas_old) || x < 40.0f) id(gas_burning) = false;
+          id(temp_gas_old) = x;
+
+  # Кімнатний датчик із Home Assistant Package (ha_kotel_sensors_package.yaml).
+  # Автоматично стає NAN, якщо обраний Zigbee-датчик у HA unavailable/unknown.
+  # Room sensor from Home Assistant Package (ha_kotel_sensors_package.yaml).
+  # Automatically becomes NAN when the selected Zigbee sensor in HA is unavailable/unknown.
+  - platform: homeassistant
+    id: temp_room_ha
+    entity_id: sensor.kotel_room_temp_ha
+    internal: true
+
+  # Вулична температура з Home Assistant Package (опціонально для ПЗА).
+  # Outdoor temperature from Home Assistant Package (optional for weather feed-forward).
+  - platform: homeassistant
+    id: temp_outdoor_ha
+    entity_id: sensor.kotel_outdoor_temp_ha
+    internal: true
+    on_value:
+      - lambda: |-
+          if (!std::isnan(x) && x >= -50.0f && x <= 50.0f && id(flag_temp_outdoor_base)) {
+            id(flag_temp_outdoor_base) = false;
+            id(temp_outdoor_base) = x;
+          }
+
+  # --- Сенсори моніторингу для Home Assistant / Monitoring sensors for HA ---
+  - platform: template
+    name: "Температура кімнати"
+    id: temp_room_active_sensor
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: 10s
+    lambda: |-
+      return id(active_room_temp);
+
+  - platform: template
+    name: "Відхилення від заданої"
+    id: temp_diff_sensor
+    unit_of_measurement: "°C"
+    accuracy_decimals: 2
+    update_interval: 30s
+    lambda: |-
+      float room = id(active_room_temp);
+      float zad = id(temp_zad).state + id(zad_shift);
+      if (std::isnan(room) || std::isnan(zad)) return NAN;
+      return room - zad;
+
+  - platform: template
+    name: "Тренд температури кімнати"
+    id: temp_trend_sensor
+    unit_of_measurement: "°C"
+    accuracy_decimals: 2
+    update_interval: 30s
+    lambda: |-
+      float room = id(active_room_temp);
+      if (std::isnan(room) || id(flag_temp_room_old)) return NAN;
+      return room - id(temp_room_old);
+
+  - platform: template
+    name: "Шкала клапана"
+    id: valve_scale_sensor
+    icon: mdi:dial
+    accuracy_decimals: 2
+    update_interval: 5s
+    lambda: |-
+      float st = id(valve_position).state;
+      if (std::isnan(st)) return NAN;
+      int pos = (int) lroundf(st);
+      if (pos < 0) pos = 0;
+      if (pos > 25) pos = 25;
+      // 0 = запальник (0.00), 1..25 = поділки 1.00..7.00 / 0 = pilot, 1..25 = 1.00..7.00
+      if (pos == 0) return 0.0f;
+      return pos / 4.0f + 0.75f;
+
+# Текстовий індикатор активного джерела кімнати / Active room source indicator
+text_sensor:
+  - platform: template
+    name: "Активний датчик кімнати"
+    id: active_room_source_text
+    icon: mdi:thermometer-check
+    update_interval: 10s
+    lambda: |-
+      int pref = (int) id(room_source_select).active_index().value_or(0);
+      if (id(active_room_source) == 2) return std::string("Zigbee");
+      if (id(active_room_source) == 1) {
+        return (pref == 0) ? std::string("Провідний (резерв)") : std::string("Провідний");
+      }
+      return std::string("Немає даних");
+
+# Бінарний сенсор пальника (без update_interval!) / Burner binary sensor (no update_interval!)
+binary_sensor:
+  - platform: template
+    name: "Пальник"
+    id: burner_sensor
+    device_class: heat
+    icon: mdi:fire
+    lambda: |-
+      return id(gas_burning);
+
+# Вибір джерела кімнатної температури в HA та на OLED / Room temperature source selector
+select:
+  - platform: template
+    name: "Джерело температури кімнати"
+    id: room_source_select
+    icon: mdi:thermometer-lines
+    options:
+      - "Zigbee (авто-резерв)"
+      - "Провідний DS18B20"
+    initial_option: "Zigbee (авто-резерв)"
+    optimistic: true
+    restore_value: true
+
+# Щосекундний контроль доступності HA/Zigbee та безшовний перехід на провідний DS18B20
+# 1-second monitor for HA/Zigbee availability and seamless fallback to wired DS18B20
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (api::global_api_server->is_connected()) {
+            id(ha_offline_sec) = 0;
+          } else if (id(ha_offline_sec) < 1000) {
+            id(ha_offline_sec) += 1;
+          }
+
+          int src_pref = (int) id(room_source_select).active_index().value_or(0);
+          float zb = id(temp_room_ha).state;
+          float wired = id(temp_room_sensor).state;
+
+          // Zigbee доступний, якщо обраний, є зв'язок із HA (<30 с офлайн)
+          // і сенсор у HA не unavailable/unknown (не NAN) у межах -20..60 °C.
+          // Zigbee is valid if selected, HA API is connected (<30 s offline),
+          // and the HA sensor is not NAN within -20..60 °C.
+          bool zb_ok = (src_pref == 0)
+                       && (id(ha_offline_sec) < 30)
+                       && !std::isnan(zb)
+                       && (zb >= -20.0f && zb <= 60.0f);
+
+          int new_src = 0;
+          float new_temp = NAN;
+          if (zb_ok) {
+            new_src = 2;
+            new_temp = zb;
+          } else if (!std::isnan(wired)) {
+            new_src = 1;
+            new_temp = wired;
+          }
+
+          // При ініціалізації або зміні джерела (Zigbee <-> провідний) скидаємо базу тренду,
+          // щоб різниця температур між датчиками не викликала хибного кроку клапана.
+          // On init or source switch (Zigbee <-> wired), reset trend baseline
+          // so inter-sensor offset does not trigger a false valve step.
+          if (new_src != 0) {
+            if (id(flag_temp_room_old)
+                || (id(active_room_source) != 0 && new_src != id(active_room_source))) {
+              id(flag_temp_room_old) = false;
+              id(temp_room_old) = new_temp;
+            }
+          }
+          id(active_room_source) = new_src;
+          id(active_room_temp) = new_temp;

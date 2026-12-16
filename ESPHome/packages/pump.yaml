@@ -1,0 +1,92 @@
+# =====================================================================
+# Пакет циркуляційного насоса: Реле 2 (GPIO26, Active LOW), засувка
+# авто-увімкнення при воді > 35 °C + керування з Home Assistant і OLED.
+# Circulation pump package: Relay 2 (GPIO26, Active LOW), auto-latching
+# turn-on when water > 35 °C + manual override from Home Assistant & OLED.
+# =====================================================================
+
+globals:
+  - id: pump_latched              # true = засувка спрацювала / true = auto-latch active
+    type: bool
+    initial_value: 'false'
+
+# Поріг авто-увімкнення насоса (зберігається у flash)
+# Pump auto-on water temperature threshold (stored in flash)
+number:
+  - platform: template
+    name: "Поріг увімкнення насоса"
+    id: pump_on_temp
+    unit_of_measurement: "°C"
+    min_value: 20.0
+    max_value: 60.0
+    step: 1.0
+    initial_value: 35.0
+    mode: box
+    optimistic: true
+    restore_value: true
+
+# Режим насоса: при подачі живлення завжди «Авто» (увімкнення по температурі).
+# Pump mode: always boots into "Auto" (temperature-triggered).
+select:
+  - platform: template
+    name: "Режим насоса"
+    id: pump_mode
+    icon: mdi:pump
+    options:
+      - "Авто"
+      - "Увімкнено"
+      - "Вимкнено"
+    initial_option: "Авто"
+    optimistic: true
+    restore_value: false
+    on_value:
+      - lambda: |-
+          int idx = (int) id(pump_mode).active_index().value_or(0);
+          if (idx == 1) {
+            // Примусово УВІМК / Force ON
+            id(pump_latched) = true;
+            id(pump_relay).turn_on();
+          } else if (idx == 2) {
+            // Примусово ВИМК (скидає засувку) / Force OFF (clears latch)
+            id(pump_latched) = false;
+            id(pump_relay).turn_off();
+          } else {
+            // Авто (засувка по температурі води > порогу) / Auto (water > threshold latch)
+            id(pump_latched) = false;
+            float w = id(temp_water_sensor).state;
+            float thr = id(pump_on_temp).state;
+            if (std::isnan(thr)) thr = 35.0f;
+            if (!std::isnan(w) && w > thr) {
+              id(pump_latched) = true;
+              id(pump_relay).turn_on();
+            } else {
+              id(pump_relay).turn_off();
+            }
+          }
+
+# Реле 2 (GPIO26, фаза L ~230 В через COM-NO; рекомендовано RC-снаббер)
+# Relay 2 (GPIO26, ~230 V phase L via COM-NO; RC snubber recommended)
+switch:
+  - platform: gpio
+    internal: true
+    id: pump_relay
+    pin: GPIO26
+    inverted: true                # 2-релейний модуль Active LOW / Active LOW relay module
+    restore_mode: ALWAYS_OFF
+
+  # Публічний перемикач насоса в HA (відображає стан реле, керує через pump_mode)
+  # Public pump switch in HA (reflects relay state, overrides via pump_mode)
+  - platform: template
+    name: "Циркуляційний насос"
+    id: pump_switch
+    icon: mdi:pump
+    lambda: |-
+      return id(pump_relay).state;
+    turn_on_action:
+      - select.set_index:
+          id: pump_mode
+          index: 1
+    turn_off_action:
+      - select.set_index:
+          id: pump_mode
+          index: 2
