@@ -51,9 +51,9 @@ select:
             id(pump_latched) = false;
             id(pump_relay).turn_off();
           } else {
-            // Авто (засувка по температурі води > порогу) / Auto (water > threshold latch)
+            // Авто (засувка по температурі води на виході > порогу) / Auto (outlet water > threshold latch)
             id(pump_latched) = false;
-            float w = id(temp_water_sensor).state;
+            float w = id(temp_water_out_sensor).state;
             float thr = id(pump_on_temp).state;
             if (std::isnan(thr)) thr = 35.0f;
             if (!std::isnan(w) && w > thr) {

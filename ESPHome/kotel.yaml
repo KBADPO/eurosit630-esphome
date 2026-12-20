@@ -16,7 +16,7 @@
 #   - packages/diagnostics.yaml : Wi-Fi, Uptime, IP, телеметрія алгоритму / diagnostics & debug
 #
 # Розпіновка / Pinout (ESP32-WROOM-32 38-pin, board: esp32dev):
-#   GPIO16 - 1-Wire котел (вода + димохід) / boiler 1-Wire (water + flue gas)
+#   GPIO16 - 1-Wire котел (вода вихід + вхід + димохід) / boiler 1-Wire (water out + in + flue gas)
 #   GPIO17 - 1-Wire кімната (резерв) / room 1-Wire (fallback)
 #   GPIO18 - Серво PWM 50 Гц / Servo PWM 50 Hz
 #   GPIO21 - OLED I2C SDA

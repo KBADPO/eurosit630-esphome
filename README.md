@@ -26,7 +26,7 @@
 | Вузол | Пін ESP32 | Примітка |
 |---|---|---|
 | OLED 0.96" I2C (SSD1306 128×64) | `GPIO21` (SDA), `GPIO22` (SCL) | Адреса `0x3C` (відповідає `0x78` на платі), живлення `3V3` |
-| 1-Wire котла (вода + димохід) | `GPIO16` | 2× DS18B20, трипровідне `3V3`, підтяжка `4.7 кОм` |
+| 1-Wire котла (вода вихід + вода вхід + димохід) | `GPIO16` | 3× DS18B20, трипровідне `3V3`, підтяжка `4.7 кОм` |
 | 1-Wire кімнати (резерв) | `GPIO17` | 1× DS18B20, окрема шина, підтяжка `2.2–3.3 кОм` |
 | Сервопривід DS3235-270 (PWM) | `GPIO18` | LEDC `50 Гц` (`500..2500 мкс`), **спільний `GND` із ESP32** |
 | Реле 1 — живлення серво (`+V`) | `GPIO25` | Active LOW, **High-Side COM–NO** (`+6..7.4 В`) |
@@ -87,7 +87,7 @@ This project evolved from migrating [KBADPO/ESP32_Boiler_Control](https://github
 | Peripheral | ESP32 GPIO | Notes |
 |---|---|---|
 | 0.96" I2C OLED (SSD1306 128×64) | `GPIO21` (SDA), `GPIO22` (SCL) | 7-bit address `0x3C` (`0x78` PCB marking), powered from `3V3` |
-| Boiler 1-Wire (water + flue gas) | `GPIO16` | 2× DS18B20, 3-wire `3V3`, `4.7 kOhm` pull-up |
+| Boiler 1-Wire (water out + water in + flue gas) | `GPIO16` | 3× DS18B20, 3-wire `3V3`, `4.7 kOhm` pull-up |
 | Room 1-Wire (wired fallback) | `GPIO17` | 1× DS18B20, isolated bus, `2.2–3.3 kOhm` pull-up |
 | DS3235-270 Servo (PWM) | `GPIO18` | LEDC `50 Hz` (`500..2500 us`), **common `GND` with ESP32** |
 | Relay 1 — Servo `+V` power | `GPIO25` | Active LOW, **High-Side COM–NO** (`+6..7.4 V`) |

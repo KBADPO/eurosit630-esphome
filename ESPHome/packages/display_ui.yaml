@@ -157,7 +157,8 @@ display:
       bool wifi_ok = wifi::global_wifi_component->is_connected();
       float room = id(active_room_temp);
       int room_src = id(active_room_source);
-      float water = id(temp_water_sensor).state;
+      float water_out = id(temp_water_out_sensor).state;
+      float water_in = id(temp_water_in_sensor).state;
       float gas = id(temp_gas_sensor).state;
       float zad_base = id(temp_zad).state;
       float zad_eff = zad_base + id(zad_shift);
@@ -318,21 +319,23 @@ display:
                     id(servo_busy) ? "К:%s*" : "К:%s", vbuf);
         } else {
           it.printf(0, 48, id(font_md), id(servo_busy) ? "Кл:%s*" : "Кл:%s", vbuf);
-          if (std::isnan(water)) {
+          if (std::isnan(water_out)) {
             it.print(127, 48, id(font_md), TextAlign::TOP_RIGHT, "В:--°");
           } else {
-            it.printf(127, 48, id(font_md), TextAlign::TOP_RIGHT, "В:%.0f°", water);
+            it.printf(127, 48, id(font_md), TextAlign::TOP_RIGHT, "В:%.0f°", water_out);
           }
         }
       } else if (id(ui_page) == 1) {
-        // Сторінка 2/3: Котел (вода, димохід, пальник, насос) / Page 2/3: Boiler
+        // Сторінка 2/3: Котел (вихід, вхід, димохід, пальник, насос) / Page 2/3: Boiler
         it.print(126, 17, id(font_sm), TextAlign::TOP_RIGHT, "2/3");
-        if (std::isnan(water)) it.print(0, 18, id(font_md), "Вода: --.- °C");
-        else it.printf(0, 18, id(font_md), "Вода: %.1f°C", water);
-        if (std::isnan(gas)) it.print(0, 34, id(font_md), "Дим:  --.- °C");
-        else it.printf(0, 34, id(font_md), "Дим:  %.1f°C", gas);
-        it.printf(0, 52, id(font_sm), "Пальн:%s", burning ? "ГОР" : "СТОП");
-        it.printf(127, 52, id(font_sm), TextAlign::TOP_RIGHT,
+        if (std::isnan(water_out)) it.print(0, 17, id(font_sm), "Вих: --.- °C");
+        else it.printf(0, 17, id(font_sm), "Вих: %.1f°C", water_out);
+        if (std::isnan(water_in)) it.print(0, 29, id(font_sm), "Вх:  --.- °C");
+        else it.printf(0, 29, id(font_sm), "Вх:  %.1f°C", water_in);
+        if (std::isnan(gas)) it.print(0, 41, id(font_sm), "Дим: --.- °C");
+        else it.printf(0, 41, id(font_sm), "Дим: %.1f°C", gas);
+        it.printf(0, 53, id(font_sm), "Пальн:%s", burning ? "ГОР" : "СТОП");
+        it.printf(127, 53, id(font_sm), TextAlign::TOP_RIGHT,
                   "Нас:%s", pump_on ? "ВКЛ" : "ВИМК");
       } else {
         // Сторінка 3/3: Діагностика + вулична Т / Page 3/3: Diagnostics & outdoor temp

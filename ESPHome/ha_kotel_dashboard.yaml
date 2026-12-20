@@ -61,10 +61,20 @@ views:
             tap_action:
               action: toggle
           - type: tile
-            entity: sensor.kotel_temperatura_vody
-            name: Вода котла
+            entity: sensor.kotel_temperatura_vody_vykhid
+            name: Вода вихід
             icon: mdi:water-thermometer
             color: red
+          - type: tile
+            entity: sensor.kotel_temperatura_vody_vkhid
+            name: Вода вхід
+            icon: mdi:water-thermometer-outline
+            color: blue
+          - type: tile
+            entity: sensor.kotel_delta_vody_dt
+            name: Дельта води (ΔT)
+            icon: mdi:thermometer-lines
+            color: teal
           - type: tile
             entity: sensor.kotel_temperatura_vidkhidnykh_haziv
             name: Димохід
@@ -100,8 +110,8 @@ views:
               - from: 6
                 color: "#f44336"
           - type: gauge
-            entity: sensor.kotel_temperatura_vody
-            name: Вода (°C)
+            entity: sensor.kotel_temperatura_vody_vykhid
+            name: Вода вихід (°C)
             min: 15
             max: 90
             needle: true
@@ -144,8 +154,10 @@ views:
             name: Кімната
           - entity: sensor.kotel_efektyvna_tsil_eff
             name: Ціль (еф.)
-          - entity: sensor.kotel_temperatura_vody
-            name: Вода
+          - entity: sensor.kotel_temperatura_vody_vykhid
+            name: Вода вихід
+          - entity: sensor.kotel_temperatura_vody_vkhid
+            name: Вода вхід
 
   # ===================================================================
   # ВКЛАДКА 2: ГРАФІКИ / TAB 2: CHARTS & ANALYTICS
@@ -173,8 +185,10 @@ views:
         title: Котел — вода, димохід, пальник і насос (24 год)
         hours_to_show: 24
         entities:
-          - entity: sensor.kotel_temperatura_vody
-            name: Вода котла
+          - entity: sensor.kotel_temperatura_vody_vykhid
+            name: Вода вихід (подача)
+          - entity: sensor.kotel_temperatura_vody_vkhid
+            name: Вода вхід (обратка)
           - entity: sensor.kotel_temperatura_vidkhidnykh_haziv
             name: Відхідні гази
           - entity: binary_sensor.kotel_palnyk
@@ -213,8 +227,10 @@ views:
         entities:
           - entity: sensor.kotel_temperatura_kimnaty
             name: Кімната
-          - entity: sensor.kotel_temperatura_vody
-            name: Вода котла
+          - entity: sensor.kotel_temperatura_vody_vykhid
+            name: Вода вихід
+          - entity: sensor.kotel_temperatura_vody_vkhid
+            name: Вода вхід
           - entity: sensor.kotel_outdoor_temp_ha
             name: Вулиця
 

@@ -36,10 +36,10 @@ globals:
 
 # =====================================================================
 # Дві ізольовані шини 1-Wire (трипровідне живлення VDD -> 3V3):
-#   - GPIO16 (ds_bus): вода + димохід на котлі, підтяжка 4.7 кОм до 3V3;
+#   - GPIO16 (ds_bus): вода вихід + вода вхід + димохід на котлі, підтяжка 4.7 кОм до 3V3;
 #   - GPIO17 (ds_bus_room): виносний датчик кімнати, підтяжка 2.2-3.3 кОм до 3V3.
 # Two isolated 1-Wire buses (3-wire power VDD -> 3V3):
-#   - GPIO16 (ds_bus): boiler water + flue gas, 4.7 kOhm pull-up to 3V3;
+#   - GPIO16 (ds_bus): boiler water out + water in + flue gas, 4.7 kOhm pull-up to 3V3;
 #   - GPIO17 (ds_bus_room): remote wired room sensor, 2.2-3.3 kOhm pull-up to 3V3.
 # =====================================================================
 one_wire:
@@ -51,20 +51,20 @@ one_wire:
     id: ds_bus_room
 
 sensor:
-  # Температура води в котлі (GPIO16) / Boiler water temperature (GPIO16)
+  # Температура води на виході з котла / подача (GPIO16) / Boiler water outlet (supply) temp (GPIO16)
   # Після першої прошивки замініть index на реальний address (закінчується на 28).
   # After first flash, replace index with the real address (ends with 28 in little-endian).
   - platform: dallas_temp
     one_wire_id: ds_bus
     index: 0
-    name: "Температура води"
-    id: temp_water_sensor
+    name: "Температура води (вихід)"
+    id: temp_water_out_sensor
     resolution: 12                # 0.0625 °C (~750 мс конверсія / ~750 ms conversion)
     update_interval: 10s
     on_value:
       - lambda: |-
-          // Засувка насоса у режимі Авто (індекс 0): вода > порогу -> увімкнути постійно.
-          // Pump latch in Auto mode (index 0): water > threshold -> turn on permanently.
+          // Засувка насоса у режимі Авто (індекс 0): вода на виході > порогу -> увімкнути постійно.
+          // Pump latch in Auto mode (index 0): outlet water > threshold -> turn on permanently.
           if (std::isnan(x)) return;
           int pmode = (int) id(pump_mode).active_index().value_or(0);
           if (pmode == 0 && !id(pump_latched)) {
@@ -75,6 +75,15 @@ sensor:
               id(pump_relay).turn_on();
             }
           }
+
+  # Температура води на вході в котел / обратка (GPIO16) / Boiler water inlet (return) temp (GPIO16)
+  - platform: dallas_temp
+    one_wire_id: ds_bus
+    index: 1
+    name: "Температура води (вхід)"
+    id: temp_water_in_sensor
+    resolution: 12                # 0.0625 °C
+    update_interval: 10s
 
   # Провідний кімнатний датчик DS18B20 (GPIO17) / Wired room DS18B20 sensor (GPIO17)
   - platform: dallas_temp
@@ -88,7 +97,7 @@ sensor:
   # Температура відхідних газів (димохід, GPIO16) / Flue gas temperature (GPIO16)
   - platform: dallas_temp
     one_wire_id: ds_bus
-    index: 1
+    index: 2
     name: "Температура відхідних газів"
     id: temp_gas_sensor
     resolution: 9                 # Крок 0.5 °C без шуму АЦП / 0.5 °C step, no ADC jitter
@@ -160,6 +169,20 @@ sensor:
       float room = id(active_room_temp);
       if (std::isnan(room) || id(flag_temp_room_old)) return NAN;
       return room - id(temp_room_old);
+
+  - platform: template
+    name: "Дельта води (dT)"
+    id: water_delta_sensor
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: 10s
+    lambda: |-
+      float w_out = id(temp_water_out_sensor).state;
+      float w_in = id(temp_water_in_sensor).state;
+      if (std::isnan(w_out) || std::isnan(w_in)) return NAN;
+      return w_out - w_in;
 
   - platform: template
     name: "Шкала клапана"

@@ -21,7 +21,7 @@
 | Файл | Відповідальність |
 |---|---|
 | `kotel.yaml` | Плата `esp32dev`, Wi-Fi/AP, API, OTA, SNTP, `preferences`, `substitutions.font_file`, `on_boot` |
-| `packages/sensors.yaml` | 2 шини 1-Wire (`GPIO16`, `GPIO17`), 3× DS18B20, підписка на HA Package (`sensor.kotel_room_temp_ha`, `sensor.kotel_outdoor_temp_ha`), автоперехід на провідний резерв, детектор пальника |
+| `packages/sensors.yaml` | 2 шини 1-Wire (`GPIO16`, `GPIO17`), 4× DS18B20 (вода вихід/вхід, димохід, кімната), підписка на HA Package, автоперехід на провідний резерв, детектор пальника |
 | `packages/servo.yaml` | `GPIO18` (LEDC 50 Гц), `GPIO25` (Реле 1, High-Side `+V`), `valve_position` (`0..25`), таблиця `us_table[26]`, скрипт `servo_move` (`mode: restart`) |
 | `packages/pump.yaml` | `GPIO26` (Реле 2, насос ~230 В), засувка авто-увімкнення `> 35 °C`, `pump_mode`, `pump_switch`, `pump_on_temp` |
 | `packages/control.yaml` | `temp_zad`, режими, цикл `30/60/120/240 хв`, годинне зміщення `zad_shift`, тренд, погодозалежне випередження (Feed-forward) |
@@ -41,7 +41,7 @@
 | Вузол | Контакт | Пін ESP32 | Примітки |
 |---|---|---|---|
 | OLED 0.96" I2C | SDA / SCL | **GPIO21** / **GPIO22** | 7-біт `0x3C` (резистор `0x78` на платі OLED), живлення `3V3` |
-| 1-Wire котел | DATA | **GPIO16** | Вода + димохід (2× DS18B20, 3-провідне `3V3`, підтяжка `4.7 кОм`) |
+| 1-Wire котел | DATA | **GPIO16** | Вода вихід + вода вхід + димохід (3× DS18B20, 3-провідне `3V3`, підтяжка `4.7 кОм`) |
 | 1-Wire кімната | DATA | **GPIO17** | Резервний провідний DS18B20 (`3V3`, підтяжка `2.2–3.3 кОм`) |
 | Серво DS3235-270 | PWM | **GPIO18** | ШІМ `50 Гц` (`500..2500 мкс`), спільний `GND` із ESP32 |
 | Реле 1 (серво) | IN1 | **GPIO25** | Active LOW; **COM–NO** розриває тільки **`+V` (+6..7.4 В)** + конденсатор `470 мкФ` |
@@ -64,7 +64,7 @@
 ### 4. Циркуляційний насос (`packages/pump.yaml`)
 
 - При старті `pump_mode = Авто`, `pump_latched = false`, Реле 2 вимкнене.
-- Як тільки `Температура води > pump_on_temp` (дефолт `35 °C`) → `pump_latched = true`, Реле 2 вмикається і насос працює **постійно** до ручного вимкнення через `Циркуляційний насос` у HA або пункт `Насос → Вимк` у меню OLED.
+- Як тільки `Температура води (вихід) > pump_on_temp` (дефолт `35 °C`) → `pump_latched = true`, Реле 2 вмикається і насос працює **постійно** до ручного вимкнення через `Циркуляційний насос` у HA або пункт `Насос → Вимк` у меню OLED.
 - Перемикання `pump_mode` назад в `Авто` скидає засувку й одразу звіряє температуру води з порогом.
 
 ### 5. Нова таблиця сервопривода `0..25` ([servo_table.csv](servo_table.csv))
@@ -86,7 +86,7 @@
 ### 7. Меню OLED 128×64 + енкодер EC11 (`packages/display_ui.yaml`)
 
 - **Статус-бар (`y = 0..15`):** режим, трикутник пальника, стан насоса, індикатор Wi-Fi.
-- **Поворот енкодера:** гортає 3 сторінки (`1/3 Кімната + мітка ZB/ПР + ціль/клапан`, `2/3 Вода + Димохід`, `3/3 Діагностика + вулична Т`).
+- **Поворот енкодера:** гортає 3 сторінки (`1/3 Кімната + мітка ZB/ПР + ціль/клапан`, `2/3 Вода вих/вх + Димохід`, `3/3 Діагностика + вулична Т`).
 - **Короткий клік (`< 650 мс`):** швидке редагування з блиманням цільової Т (`±0.1 °C` в Авто) або клапана (`0 ЗАП` та `1.00..7.00` по `0.25` у Ручному); повторний клік підтверджує (серво повертається один раз після підтвердження).
 - **Довгий клік (`≥ 700 мс`):** відкриває меню з 8 пунктів (**Режим**, **Насос**, **Поріг нас.**, **Цикл**, **Зниж. з**, **Підв. з**, **Датчик**, **← Вихід**) або скасовує редагування.
 - **Таймери:** автовихід із меню/редагування через `30 с`; вимкнення матриці OLED через `5 хв` для захисту від вигоряння (перший рух/клік лише будить екран).
@@ -102,7 +102,7 @@ The firmware is split into 5 focused packages under `ESPHome/packages/`, include
 | File | Responsibility |
 |---|---|
 | `kotel.yaml` | `esp32dev` board, Wi-Fi/AP, API, OTA, SNTP, `preferences`, `substitutions.font_file`, `on_boot` |
-| `packages/sensors.yaml` | Dual 1-Wire buses (`GPIO16`, `GPIO17`), 3× DS18B20, HA Package subscriptions (`sensor.kotel_room_temp_ha`, `sensor.kotel_outdoor_temp_ha`), wired fallback, burner detector |
+| `packages/sensors.yaml` | Dual 1-Wire buses (`GPIO16`, `GPIO17`), 4× DS18B20 (water out/in, flue gas, room), HA Package subscriptions, wired fallback, burner detector |
 | `packages/servo.yaml` | `GPIO18` (LEDC 50 Hz), `GPIO25` (Relay 1 High-Side `+V`), `valve_position` (`0..25`), `us_table[26]`, `servo_move` (`mode: restart`) |
 | `packages/pump.yaml` | `GPIO26` (Relay 2, ~230 V pump), `> 35 °C` auto-latch, `pump_mode`, `pump_switch`, `pump_on_temp` |
 | `packages/control.yaml` | `temp_zad`, modes, `30/60/120/240 min` cycle, schedule setback `zad_shift`, trend damping, outdoor weather feed-forward |
@@ -122,7 +122,7 @@ All pins avoid strapping (`0, 2, 5, 12, 15`), SPI flash (`6..11`), and input-onl
 | Peripheral | Pin | ESP32 GPIO | Notes |
 |---|---|---|---|
 | 0.96" I2C OLED | SDA / SCL | **GPIO21** / **GPIO22** | 7-bit `0x3C` (`0x78` 8-bit PCB label), powered by `3V3` |
-| Boiler 1-Wire | DATA | **GPIO16** | Water + flue gas (2× DS18B20, 3-wire `3V3`, `4.7 kOhm` pull-up) |
+| Boiler 1-Wire | DATA | **GPIO16** | Water out + water in + flue gas (3× DS18B20, 3-wire `3V3`, `4.7 kOhm` pull-up) |
 | Room 1-Wire | DATA | **GPIO17** | Isolated wired fallback DS18B20 (`3V3`, `2.2–3.3 kOhm` pull-up) |
 | DS3235-270 Servo | PWM | **GPIO18** | `50 Hz` PWM (`500..2500 us`), permanent shared `GND` with ESP32 |
 | Relay 1 (Servo) | IN1 | **GPIO25** | Active LOW; **COM–NO** switches **`+V` (+6..7.4 V)** High-Side + `470 uF` bulk cap |
