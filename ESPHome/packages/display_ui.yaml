@@ -94,12 +94,12 @@ sensor:
     id: enc_rot
     internal: true
     pin_a:
-      number: GPIO32
+      number: GPIO32              # CLK
       mode:
         input: true
         pullup: true
     pin_b:
-      number: GPIO33
+      number: GPIO33              # DT
       mode:
         input: true
         pullup: true

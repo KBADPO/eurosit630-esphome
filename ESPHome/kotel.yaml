@@ -24,8 +24,8 @@
 #   GPIO25 - Реле 1 (Active LOW): +V серво (High-Side) / Relay 1: servo +V
 #   GPIO26 - Реле 2 (Active LOW): насос (~230 В) / Relay 2: pump (~230 V)
 #   GPIO27 - Енкодер SW (кнопка) / Encoder button
-#   GPIO32 - Енкодер CLK (Pin A) / Encoder Pin A
-#   GPIO33 - Енкодер DT (Pin B) / Encoder Pin B
+#   GPIO32 - Енкодер CLK (Pin A) / Encoder CLK (Pin A)
+#   GPIO33 - Енкодер DT (Pin B) / Encoder DT (Pin B)
 # =====================================================================
 
 substitutions:

@@ -31,7 +31,7 @@
 | Сервопривід DS3235-270 (PWM) | `GPIO18` | LEDC `50 Гц` (`500..2500 мкс`), **спільний `GND` із ESP32** |
 | Реле 1 — живлення серво (`+V`) | `GPIO25` | Active LOW, **High-Side COM–NO** (`+6..7.4 В`) |
 | Реле 2 — циркуляційний насос | `GPIO26` | Active LOW, фаза `L` (~230 В) через COM–NO + **RC-снаббер** |
-| Енкодер EC11 (без обв'язки) | `GPIO32` (A), `GPIO33` (B), `GPIO27` (SW) | Внутрішній `INPUT_PULLUP`, спільний вивід на `GND` |
+| Енкодер EC11 (без обв'язки) | `GPIO32` (CLK), `GPIO33` (DT), `GPIO27` (SW) | Внутрішній `INPUT_PULLUP`, спільний вивід на `GND` |
 
 > [!WARNING]
 > Реле 1 має розривати **тільки плюсову шину `+V`** сервопривода при спільній землі `GND`. Розрив `GND` заборонений — напруга піде через сигнальний `GPIO18` і пошкодить ESP32. Для Реле 2 (насос ~230 В) рекомендовано встановити RC-снаббер (`0.1 мкФ X2 275 В + 100 Ом 1 Вт`).
@@ -92,7 +92,7 @@ This project evolved from migrating [KBADPO/ESP32_Boiler_Control](https://github
 | DS3235-270 Servo (PWM) | `GPIO18` | LEDC `50 Hz` (`500..2500 us`), **common `GND` with ESP32** |
 | Relay 1 — Servo `+V` power | `GPIO25` | Active LOW, **High-Side COM–NO** (`+6..7.4 V`) |
 | Relay 2 — Circulation pump | `GPIO26` | Active LOW, switches ~230 V phase `L` via COM–NO + **RC snubber** |
-| Bare EC11 Rotary Encoder | `GPIO32` (A), `GPIO33` (B), `GPIO27` (SW) | Internal `INPUT_PULLUP`, common pin to `GND` |
+| Bare EC11 Rotary Encoder | `GPIO32` (CLK), `GPIO33` (DT), `GPIO27` (SW) | Internal `INPUT_PULLUP`, common pin to `GND` |
 
 > [!WARNING]
 > Relay 1 must switch **only the positive `+V` rail** of the servo while keeping `GND` permanently shared with ESP32. Low-side (GND) switching can back-power `GPIO18` and damage the MCU. An RC snubber (`0.1 uF X2 275 V + 100 Ohm 1 W`) is strongly recommended across Relay 2 contacts for the ~230 V pump.
