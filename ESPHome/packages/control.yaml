@@ -1,8 +1,13 @@
 # =====================================================================
-# Пакет алгоритму регулювання: уставка, режими, цикл 30/60/120/240 хв,
-# годинне зміщення, тренд і погодозалежне випередження (Feed-forward).
-# Control loop package: target temp, modes, 30/60/120/240 min cycle,
-# schedule setback, trend damping, and outdoor weather feed-forward.
+# Пакет адаптивного регулювання (v5): режими «Ручний» / «Авто»,
+# єдина уставка temp_zad (для Generic Thermostat / Scheduler у HA),
+# швидкий контур насоса з PD-передбаченням інерції, повільний контур
+# газового клапана за частотою вимкнень насоса + обмеження поворотів/добу.
+#
+# Adaptive control package (v5): "Manual" / "Auto" modes only,
+# single temp_zad target (for HA Generic Thermostat / Scheduler),
+# fast pump loop with PD inertia lookahead, slow event-driven gas valve
+# tuning from pump cycling rate + strict daily move limit & min 1.25.
 # =====================================================================
 
 globals:
@@ -15,18 +20,45 @@ globals:
   - id: last_control_minute       # Дедуплікація: ця хвилина вже оброблена / Last processed minute
     type: int
     initial_value: '-1'
-  - id: zad_shift                 # Годинне зміщення заданої (НЕ в temp_zad) / Schedule offset (non-destructive)
-    type: float
-    initial_value: '0.0'
   - id: valve_position_target     # Цільова позиція клапана (через number.set) / Target valve index (via number.set)
     type: int
-    initial_value: '1'
+    initial_value: '2'
   - id: valve_position_dirty      # Прапорець застосування позиції / Dirty flag to call number.set
     type: bool
     initial_value: 'false'
+  - id: valve_cooldown_sec        # Секунди з останнього авто-повороту клапана / Seconds since last auto move
+    type: int
+    initial_value: '3600'
+  - id: valve_moves_today         # Кількість авто-поворотів клапана за добу / Auto moves today
+    type: int
+    initial_value: '0'
+  - id: last_move_day             # Номер дня року для скидання лічильника / Day of year for counter reset
+    type: int
+    initial_value: '-1'
+  - id: last_zad_seen             # Попередня уставка для виявлення підвищення / Previous target temp
+    type: float
+    initial_value: 'NAN'
+  - id: pending_boost_delta       # Накопичене підвищення цільової Т для прискорення / Pending setpoint step-up
+    type: float
+    initial_value: '0.0'
+  - id: rate_ref_temp             # Опорна Т кімнати для розрахунку dT/dt / Reference temp for rate calc
+    type: float
+    initial_value: 'NAN'
+  - id: rate_ref_sec              # Секунди з останнього оновлення dT/dt / Seconds since rate baseline
+    type: int
+    initial_value: '0'
+  - id: room_rate_per_min         # Згладжена швидкість зміни Т (°C/хв) / Smoothed room rate (°C/min)
+    type: float
+    initial_value: '0.0'
+  - id: pid_demand_pct            # Діагностична потреба в теплі 0..100% / Diagnostic PD demand (0..100%)
+    type: float
+    initial_value: '0.0'
 
 number:
-  # Задана температура кімнати (зберігається у flash) / Target room temperature (saved in flash)
+  # Єдина задана температура кімнати (Generic Thermostat / Scheduler / OLED).
+  # Зберігається у flash для автономної роботи без HA.
+  # Single target room temperature (Generic Thermostat / Scheduler / OLED).
+  # Stored in flash for autonomous operation if HA is offline.
   - platform: template
     name: "Задана температура кімнати"
     id: temp_zad
@@ -39,32 +71,80 @@ number:
     optimistic: true
     restore_value: true
 
-  # Година зниження температури / Setback start hour
+  # Мінімальна позиція клапана в Авто (за замовчуванням 3 = поділка 1.25).
+  # Minimum auto valve position (default 3 = dial 1.25).
   - platform: template
-    name: "Година зниження температури"
-    id: hour_down
-    min_value: 0
-    max_value: 23
+    name: "Мінімум клапана (авто)"
+    id: valve_auto_min
+    icon: mdi:dial
+    min_value: 2
+    max_value: 10
     step: 1
-    initial_value: 9
+    initial_value: 3
     mode: box
     optimistic: true
     restore_value: true
 
-  # Година підвищення температури / Setback end hour
+  # Мінімальна пауза між адаптивними поворотами клапана (хв).
+  # Minimum cooldown between adaptive valve moves (min).
   - platform: template
-    name: "Година підвищення температури"
-    id: hour_up
-    min_value: 0
-    max_value: 23
-    step: 1
-    initial_value: 21
+    name: "Пауза клапана (min)"
+    id: valve_cooldown_min
+    unit_of_measurement: "хв"
+    icon: mdi:timer-outline
+    min_value: 15
+    max_value: 180
+    step: 5
+    initial_value: 45
     mode: box
     optimistic: true
     restore_value: true
 
-  # Крок вуличної компенсації (°C на ±1 крок клапана = ±0.25 поділки)
-  # Outdoor feed-forward step (°C change per ±1 valve step = ±0.25 dial)
+  # Максимум автоматичних поворотів сервопривода за добу (захист ресурсу).
+  # Maximum automatic servo moves per day (wear protection).
+  - platform: template
+    name: "Макс. поворотів (24h)"
+    id: valve_max_moves_day
+    icon: mdi:counter
+    min_value: 4
+    max_value: 48
+    step: 1
+    initial_value: 16
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Поріг вимкнень насоса у вікні для зменшення положення клапана на -1 крок.
+  # Pump OFF count threshold per window to step the gas valve down by -1.
+  - platform: template
+    name: "Поріг вимкнень насоса (1h)"
+    id: pump_off_limit
+    icon: mdi:pump
+    min_value: 2
+    max_value: 10
+    step: 1
+    initial_value: 3
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Горизонт передбачення інерції для насоса (PD-демпфування перегріву, хв).
+  # Thermal inertia lookahead horizon for pump shutoff (PD damping, min).
+  - platform: template
+    name: "Випередження інерції (PD)"
+    id: inertia_lookahead_min
+    unit_of_measurement: "хв"
+    icon: mdi:chart-bell-curve
+    min_value: 0
+    max_value: 30
+    step: 1
+    initial_value: 10
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Крок вуличної компенсації (°C на ±1 крок клапана = ±0.25 поділки).
+  # Outdoor feed-forward step (°C change per ±1 valve step = ±0.25 dial).
   - platform: template
     name: "Крок вуличної компенсації"
     id: outdoor_step_deg
@@ -79,33 +159,17 @@ number:
     restore_value: true
 
 select:
-  # Режим регулювання. При подачі живлення завжди «Ручний» (restore_value: false).
-  # Control mode. Always boots into "Manual" (restore_value: false).
+  # Режим регулювання: лише Ручний / Авто. При старті завжди «Ручний».
+  # Control mode: Manual / Auto only. Always boots into "Manual".
   - platform: template
     name: "Режим регулювання"
     id: mode_select
     options:
       - "Ручний"
       - "Авто"
-      - "Авто ±0.5°"
-      - "Авто ±1.0°"
     initial_option: "Ручний"
     optimistic: true
     restore_value: false
-
-  # Цикл регулювання (усі значення ділять 1440 хв доби націло)
-  # Control cycle period (all options divide 1440 min/day evenly)
-  - platform: template
-    name: "Цикл регулювання"
-    id: cycle_select
-    options:
-      - "30 хв"
-      - "60 хв"
-      - "120 хв"
-      - "240 хв"
-    initial_option: "60 хв"
-    optimistic: true
-    restore_value: true
 
 switch:
   # Вмикання/вимикання погодозалежного випередження в HA
@@ -117,14 +181,148 @@ switch:
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
 
-# Цикл регулювання (опитування кожні 10 с із дедуплікацією хвилини)
-# Main control loop (polled every 10 s with per-minute deduplication)
+# Головний цикл регулювання (опитування кожні 10 с)
+# Main control loop (polled every 10 s)
 interval:
   - interval: 10s
     then:
       - lambda: |-
+          int mode = (int) id(mode_select).active_index().value_or(0);
+          int pmode = (int) id(pump_mode).active_index().value_or(0);
+          float room = id(active_room_temp);
+          float zad = id(temp_zad).state;
+          float water_out = id(temp_water_out_sensor).state;
+
+          // --- Таймери анти-дребізгу насоса та паузи клапана / Dwell & cooldown timers ---
+          if (id(pump_dwell_sec) < 100000) id(pump_dwell_sec) += 10;
+          if (id(valve_cooldown_sec) < 100000) id(valve_cooldown_sec) += 10;
+
+          // --- Скидання лічильника поворотів клапана на межі доби / Daily move counter reset ---
           auto now = id(sntp_time).now();
           bool time_ok = now.is_valid();
+          if (time_ok) {
+            if (id(last_move_day) != now.day_of_year) {
+              id(last_move_day) = now.day_of_year;
+              id(valve_moves_today) = 0;
+            }
+          }
+
+          // --- Розрахунок згладженої швидкості зміни Т кімнати dT/dt (°C/хв) ---
+          // --- Smoothed room temperature rate of change dT/dt (°C/min) ---
+          if (!std::isnan(room)) {
+            if (std::isnan(id(rate_ref_temp))) {
+              id(rate_ref_temp) = room;
+              id(rate_ref_sec) = 0;
+              id(room_rate_per_min) = 0.0f;
+            } else {
+              id(rate_ref_sec) += 10;
+              // Оновлення кожні 5 хв (300 с) зменшує шум квантування DS18B20
+              // 5-min baseline update suppresses DS18B20 quantization noise
+              if (id(rate_ref_sec) >= 300) {
+                float raw_rate = (room - id(rate_ref_temp)) / (id(rate_ref_sec) / 60.0f);
+                if (raw_rate > 0.25f) raw_rate = 0.25f;
+                if (raw_rate < -0.25f) raw_rate = -0.25f;
+                id(room_rate_per_min) = 0.5f * id(room_rate_per_min) + 0.5f * raw_rate;
+                id(rate_ref_temp) = room;
+                id(rate_ref_sec) = 0;
+              }
+            }
+          }
+
+          // --- Виявлення стрибка уставки (Generic Thermostat / Scheduler) ---
+          // --- Detect setpoint step change (Generic Thermostat / Scheduler) ---
+          if (!std::isnan(zad)) {
+            if (!std::isnan(id(last_zad_seen))) {
+              float dz = zad - id(last_zad_seen);
+              if (dz >= 0.4f) {
+                id(pending_boost_delta) += dz;
+                if (id(pending_boost_delta) > 4.0f) id(pending_boost_delta) = 4.0f;
+              } else if (dz <= -0.4f) {
+                id(pending_boost_delta) = 0.0f;
+              }
+            }
+            id(last_zad_seen) = zad;
+          }
+
+          // --- Діагностика поточної потреби в теплі (PD 0..100%) ---
+          // --- Diagnostic heat demand index (PD 0..100%) ---
+          float lookahead = id(inertia_lookahead_min).state;
+          if (std::isnan(lookahead)) lookahead = 10.0f;
+          float pred_shift = id(room_rate_per_min) * lookahead;
+          if (pred_shift > 0.8f) pred_shift = 0.8f;
+          if (pred_shift < -0.8f) pred_shift = -0.8f;
+          float room_pred = (!std::isnan(room)) ? (room + pred_shift) : NAN;
+
+          if (!std::isnan(room) && !std::isnan(zad)) {
+            float err = zad - room;
+            float pd = (err * 80.0f) - (id(room_rate_per_min) * lookahead * 60.0f) + 50.0f;
+            if (pd < 0.0f) pd = 0.0f;
+            if (pd > 100.0f) pd = 100.0f;
+            id(pid_demand_pct) = pd;
+          } else {
+            id(pid_demand_pct) = 0.0f;
+          }
+
+          // =================================================================
+          // ШВИДКИЙ КОНТУР: регулювання насосом (Реле 2) в режимі «Авто»
+          // FAST INNER LOOP: circulation pump (Relay 2) cycling in "Auto"
+          // =================================================================
+          if (mode == 1 && pmode == 0) {
+            id(pump_total_sec_win) += 10;
+            if (id(pump_relay).state) id(pump_on_sec_win) += 10;
+            if (id(pump_total_sec_win) > 0) {
+              id(pump_duty_pct) = (id(pump_on_sec_win) * 100.0f) / id(pump_total_sec_win);
+            }
+
+            // Аварійний захист від перегріву котла (>= 82 °C) — насос завжди УВІМК!
+            // Boiler overheat safety (>= 82 °C) — force pump ON unconditionally!
+            if (!std::isnan(water_out) && water_out >= 82.0f) {
+              if (!id(pump_relay).state || id(pump_room_pause)) {
+                id(pump_latched) = true;
+                id(pump_room_pause) = false;
+                id(pump_relay).turn_on();
+                id(pump_dwell_sec) = 0;
+              }
+            } else if (id(pump_latched) && !std::isnan(room) && !std::isnan(zad)
+                       && id(pump_dwell_sec) >= 180) {
+              float h_off = id(pump_hyst_off).state;
+              float h_on = id(pump_hyst_on).state;
+              if (std::isnan(h_off)) h_off = 0.15f;
+              if (std::isnan(h_on)) h_on = 0.10f;
+
+              // Вимикаємо насос при перегріві або прогнозованому перельоті (PD)
+              // Turn pump OFF on overshoot or PD-predicted overshoot
+              bool overshoot = (room >= zad + h_off)
+                               || (room >= zad - 0.10f && room_pred >= zad + h_off + 0.10f);
+              // Вмикаємо насос коли кімната охолола і немає швидкого розгону вгору
+              // Turn pump back ON when room cools below target without sharp rise
+              bool need_heat = (room <= zad - h_on) && (room_pred <= zad + 0.05f);
+
+              if (!id(pump_room_pause) && overshoot) {
+                id(pump_room_pause) = true;
+                id(pump_relay).turn_off();
+                id(pump_dwell_sec) = 0;
+                id(pump_off_events) += 1;
+              } else if (id(pump_room_pause) && need_heat) {
+                id(pump_room_pause) = false;
+                id(pump_relay).turn_on();
+                id(pump_dwell_sec) = 0;
+              }
+            }
+          } else {
+            // У «Ручному» режимі знімаємо паузу перегріву кімнати
+            // In Manual mode, release any room-overshoot pump pause
+            if (id(pump_room_pause) && pmode == 0 && id(pump_latched)) {
+              id(pump_room_pause) = false;
+              id(pump_relay).turn_on();
+              id(pump_dwell_sec) = 0;
+            }
+          }
+
+          // =================================================================
+          // ПОВІЛЬНИЙ КОНТУР: щохвилинна оцінка потреби в повороті клапана
+          // SLOW OUTER LOOP: per-minute demand-driven valve evaluation
+          // =================================================================
           int min_in_day;
           if (time_ok) {
             min_in_day = 60 * now.hour + now.minute;
@@ -134,96 +332,123 @@ interval:
             if (++id(offline_ticks) < 6) return;
             id(offline_ticks) = 0;
             min_in_day = ++id(minute_counter);
+            if (min_in_day % 1440 == 0) id(valve_moves_today) = 0;
           }
           if (min_in_day == id(last_control_minute)) return;
           id(last_control_minute) = min_in_day;
 
-          int mode = (int) id(mode_select).active_index().value_or(0);
-          int cycle = atoi(id(cycle_select).current_option().c_str());
-          if (cycle <= 0) cycle = 60;
+          // Доступність вуличної температури з HA Package / Outdoor temp availability
+          float out_t = id(temp_outdoor_ha).state;
+          bool out_ok = (id(ha_offline_sec) < 30)
+                        && !std::isnan(out_t)
+                        && (out_t >= -50.0f && out_t <= 50.0f);
 
-          // Годинне зміщення заданої (temp_zad не змінюється — без дрейфу)
-          // Schedule temperature offset (temp_zad stays untouched — zero drift)
-          float shift = 0.0f;
-          if (time_ok && (mode == 2 || mode == 3)) {
-            int h_down = (int) lroundf(id(hour_down).state);
-            int h_up = (int) lroundf(id(hour_up).state);
-            if (h_down != h_up) {
-              int hours = now.hour;
-              float delta = (mode == 2) ? 0.5f : 1.0f;
-              bool in_range = (h_down <= h_up)
-                              ? (hours >= h_down && hours < h_up)
-                              : (hours >= h_down || hours < h_up);
-              if (in_range) shift = -delta;
+          if (mode != 1) {
+            // У Ручному режимі база вуличної Т оновлюється без руху клапана
+            // In Manual mode, keep outdoor baseline fresh without moving the valve
+            if (out_ok) {
+              id(temp_outdoor_base) = out_t;
+              id(flag_temp_outdoor_base) = false;
             }
+            return;
           }
-          id(zad_shift) = shift;
 
-          // Розрахунок кроку клапана на межі циклу / Valve step calculation at cycle boundary
-          if (min_in_day % cycle == 0) {
-            float room = id(active_room_temp);
-            float cur = id(valve_position).state;
-            if (std::isnan(cur)) cur = 1.0f;
-            float zad = id(temp_zad).state + id(zad_shift);
+          if (std::isnan(room) || std::isnan(zad)) return;
 
-            // Доступність вуличної температури з HA Package / Outdoor temperature availability
-            float out_t = id(temp_outdoor_ha).state;
-            bool out_ok = (id(ha_offline_sec) < 30)
-                          && !std::isnan(out_t)
-                          && (out_t >= -50.0f && out_t <= 50.0f);
+          int cur_pos = (int) lroundf(id(valve_position).state);
+          if (std::isnan(id(valve_position).state)) cur_pos = 2;
+          int auto_min = (int) lroundf(id(valve_auto_min).state);
+          if (auto_min < 2) auto_min = 2;
+          if (auto_min > 10) auto_min = 10;
+          int cooldown_sec_req = (int) lroundf(id(valve_cooldown_min).state) * 60;
+          if (cooldown_sec_req < 900) cooldown_sec_req = 900;
+          int max_moves = (int) lroundf(id(valve_max_moves_day).state);
+          if (max_moves < 1) max_moves = 16;
+          int off_lim = (int) lroundf(id(pump_off_limit).state);
+          if (off_lim < 2) off_lim = 3;
 
-            if (!std::isnan(room) && !id(flag_temp_room_old)) {
-              if (mode != 0 && !std::isnan(zad)) {
-                float dif = room - zad;
-                float trend = room - id(temp_room_old);
-                int step = 0;
-                if      (dif > 0.25f  && trend > -0.125f) step = -4;
-                else if (dif < -0.25f && trend <  0.125f) step =  4;
-                else if (dif > 0.125f && trend >= 0.0f)   step = -2;
-                else if (dif < -0.125f && trend <= 0.0f)  step =  2;
+          float dif = room - zad;
+          int step = 0;
+          bool is_boost = false;
 
-                // Погодозалежне випередження (Feed-forward за зміною вуличної Т):
-                // кожні ±outdoor_step_deg °C додають ∓1 крок (±0.25 поділки),
-                // не штовхаючи клапан проти явного перегріву чи переохолодження кімнати.
-                // Weather feed-forward: every ±outdoor_step_deg °C adds ∓1 step (±0.25 dial),
-                // blocked if it opposes an already large room deviation (> ±0.25 °C).
-                if (id(outdoor_comp_enable).state && out_ok && !id(flag_temp_outdoor_base)) {
-                  float step_deg = id(outdoor_step_deg).state;
-                  if (std::isnan(step_deg) || step_deg < 1.0f) step_deg = 4.0f;
-                  float delta_out = out_t - id(temp_outdoor_base);
-                  int out_steps = -(int) truncf(delta_out / step_deg);
-                  if (out_steps > 4) out_steps = 4;
-                  if (out_steps < -4) out_steps = -4;
-                  if (out_steps != 0) {
-                    id(temp_outdoor_base) -= out_steps * step_deg;
-                    if (!((out_steps > 0 && dif > 0.25f) || (out_steps < 0 && dif < -0.25f))) {
-                      step += out_steps;
-                    }
-                  }
-                } else if (out_ok) {
-                  id(temp_outdoor_base) = out_t;
-                  id(flag_temp_outdoor_base) = false;
-                }
-
-                if (step != 0) {
-                  int cur_pos = (int) lroundf(cur);
-                  int pos = cur_pos + step;
-                  if (pos > 25) pos = 25;   // Макс. 7.00 (500 мкс) / Max 7.00 (500 us)
-                  if (pos < 0) pos = 0;     // Мін. 0 запальник (2500 мкс) / Min 0 pilot (2500 us)
-                  if (pos != cur_pos) {
-                    id(valve_position_target) = pos;
-                    id(valve_position_dirty) = true;
-                  }
-                }
-              } else if (out_ok) {
-                // У Ручному режимі база вуличної Т відстежується без руху клапана
-                // In Manual mode, keep outdoor baseline fresh without moving the valve
-                id(temp_outdoor_base) = out_t;
-                id(flag_temp_outdoor_base) = false;
+          // A. Прискорення при підвищенні цільової Т (дозвіл обійти паузу після 5 хв)
+          // A. Setpoint step-up boost (may bypass long cooldown after 5 min guard)
+          if (id(pending_boost_delta) >= 0.4f && id(valve_cooldown_sec) >= 300) {
+            float dz = id(pending_boost_delta);
+            if (dz >= 1.8f) step = 4;
+            else if (dz >= 1.0f) step = 3;
+            else step = 2;
+            if (id(room_rate_per_min) > 0.03f && step > 1) step -= 1;
+            id(pending_boost_delta) = 0.0f;
+            is_boost = true;
+          } else if (id(valve_cooldown_sec) >= cooldown_sec_req) {
+            // B. Аварійне відпрацювання великого перегріву / недогріву
+            // B. Larger overshoot / undershoot correction
+            if (dif >= 0.40f && id(room_rate_per_min) >= -0.005f) {
+              step = -2;
+            } else if (dif <= -0.50f && id(room_rate_per_min) <= 0.005f) {
+              step = 2;
+            } else if (id(pump_total_sec_win) >= 1800) {
+              // C. Адаптивне підстроювання за частотою вимкнень насоса (вікно >= 30 хв)
+              // C. Adaptive tuning from pump cycling rate (>= 30 min window)
+              if ((id(pump_off_events) >= off_lim || id(pump_duty_pct) < 55.0f)
+                  && dif >= -0.15f) {
+                step = -1;
+              } else if (id(pump_duty_pct) >= 95.0f && id(pump_off_events) == 0
+                         && dif <= -0.15f && id(room_rate_per_min) <= 0.003f) {
+                step = 1;
               }
-              id(temp_room_old) = room;
+            }
+
+            // D. Погодозалежне випередження (Feed-forward за зміною вуличної Т)
+            // D. Outdoor weather feed-forward compensation
+            if (id(outdoor_comp_enable).state && out_ok && !id(flag_temp_outdoor_base)) {
+              float step_deg = id(outdoor_step_deg).state;
+              if (std::isnan(step_deg) || step_deg < 1.0f) step_deg = 4.0f;
+              float delta_out = out_t - id(temp_outdoor_base);
+              int out_steps = -(int) truncf(delta_out / step_deg);
+              if (out_steps > 3) out_steps = 3;
+              if (out_steps < -3) out_steps = -3;
+              if (out_steps != 0) {
+                id(temp_outdoor_base) -= out_steps * step_deg;
+                if (!((out_steps > 0 && dif > 0.25f) || (out_steps < 0 && dif < -0.25f))) {
+                  step += out_steps;
+                }
+              }
+            } else if (out_ok) {
+              id(temp_outdoor_base) = out_t;
+              id(flag_temp_outdoor_base) = false;
             }
           }
+
+          // Застосовуємо крок лише в межах [auto_min..26] і добового ліміту поворотів
+          // Apply step strictly within [auto_min..26] and daily move budget
+          if (step != 0 && id(valve_moves_today) < max_moves
+              && (is_boost || id(valve_cooldown_sec) >= cooldown_sec_req)) {
+            int pos = cur_pos + step;
+            if (pos > 26) pos = 26;           // Макс. 7.00 (500 мкс) / Max 7.00 (500 us)
+            if (pos < auto_min) pos = auto_min;  // Мін. авто 1.25 (крок 3) / Auto min 1.25 (step 3)
+            if (pos != cur_pos) {
+              id(valve_position_target) = pos;
+              id(valve_position_dirty) = true;
+              id(valve_moves_today) += 1;
+              id(valve_cooldown_sec) = 0;
+              id(pump_off_events_last) = id(pump_off_events);
+              id(pump_off_events) = 0;
+              id(pump_on_sec_win) = 0;
+              id(pump_total_sec_win) = 0;
+            }
+          }
+
+          // Щогодинне прокручування вікна статистики насоса / Hourly rolling window reset
+          if (id(pump_total_sec_win) >= 3600) {
+            id(pump_off_events_last) = id(pump_off_events);
+            id(pump_off_events) = 0;
+            id(pump_on_sec_win) = 0;
+            id(pump_total_sec_win) = 0;
+          }
+
+          id(temp_room_old) = room;
       - if:
           condition:
             lambda: |-

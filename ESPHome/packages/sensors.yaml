@@ -155,7 +155,7 @@ sensor:
     update_interval: 30s
     lambda: |-
       float room = id(active_room_temp);
-      float zad = id(temp_zad).state + id(zad_shift);
+      float zad = id(temp_zad).state;
       if (std::isnan(room) || std::isnan(zad)) return NAN;
       return room - zad;
 
@@ -195,10 +195,11 @@ sensor:
       if (std::isnan(st)) return NAN;
       int pos = (int) lroundf(st);
       if (pos < 0) pos = 0;
-      if (pos > 25) pos = 25;
-      // 0 = запальник (0.00), 1..25 = поділки 1.00..7.00 / 0 = pilot, 1..25 = 1.00..7.00
+      if (pos > 26) pos = 26;
+      // 0 = запальник (0.00), 1 = 0.75, 2..26 = поділки 1.00..7.00
+      // 0 = pilot (0.00), 1 = 0.75, 2..26 = dial 1.00..7.00
       if (pos == 0) return 0.0f;
-      return pos / 4.0f + 0.75f;
+      return pos / 4.0f + 0.50f;
 
 # Текстовий індикатор активного джерела кімнати / Active room source indicator
 text_sensor:
@@ -282,6 +283,9 @@ interval:
                 || (id(active_room_source) != 0 && new_src != id(active_room_source))) {
               id(flag_temp_room_old) = false;
               id(temp_room_old) = new_temp;
+              id(rate_ref_temp) = new_temp;
+              id(rate_ref_sec) = 0;
+              id(room_rate_per_min) = 0.0f;
             }
           }
           id(active_room_source) = new_src;

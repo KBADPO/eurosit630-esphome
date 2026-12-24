@@ -135,7 +135,7 @@ views:
           - entity: number.kotel_zadana_temperatura_kimnaty
             name: Задана температура кімнати
           - entity: number.kotel_pozytsiia_klapana
-            name: Позиція клапана (0–25)
+            name: Позиція клапана (0–26)
           - entity: input_select.kotel_room_sensor
             name: Кімнатний датчик (HA)
           - entity: select.kotel_dzherelo_temperatury_kimnaty
@@ -241,23 +241,25 @@ views:
     path: settings
     icon: mdi:tune
     cards:
-      # --- Автоматика та розклад / Control loop & schedule ---
+      # --- Адаптивна автоматика / Adaptive control loop ---
       - type: entities
-        title: Автоматика і годинний розклад
+        title: Адаптивна автоматика (Ручний / Авто)
         show_header_toggle: false
         entities:
           - entity: select.kotel_rezhym_rehuliuvannia
             name: Режим регулювання
-          - entity: select.kotel_tsykl_rehuliuvannia
-            name: Цикл регулювання (30/60/120/240 хв)
           - entity: number.kotel_zadana_temperatura_kimnaty
-            name: Базова задана температура
-          - entity: sensor.kotel_efektyvna_tsil_eff
-            name: Ефективна ціль зараз
-          - entity: number.kotel_hodyna_znyzhennia_temperatury
-            name: Година початку зниження
-          - entity: number.kotel_hodyna_pidvyshchennia_temperatury
-            name: Година повернення температури
+            name: Задана температура (HA / Scheduler)
+          - entity: number.kotel_minimum_klapana_avto
+            name: Мін. позиція клапана (3 = 1.25)
+          - entity: number.kotel_pauza_klapana_min
+            name: Пауза між поворотами (хв)
+          - entity: number.kotel_maks_povorotiv_24h
+            name: Макс. поворотів за добу
+          - entity: number.kotel_porih_vymknen_nasosa_1h
+            name: Поріг вимкнень насоса (за год)
+          - entity: number.kotel_vyperedzhennia_inertsii_pd
+            name: Випередження інерції PD (хв)
 
       # --- Циркуляційний насос / Circulation pump ---
       - type: entities
@@ -268,6 +270,10 @@ views:
             name: Режим насоса
           - entity: number.kotel_porih_uvimknennia_nasosa
             name: Поріг авто-увімкнення (засувка)
+          - entity: number.kotel_histerezys_uvimk_nasosa_on
+            name: Гістерезис увімкнення (°C нижче цілі)
+          - entity: number.kotel_histerezys_vymk_nasosa_off
+            name: Гістерезис вимкнення (°C вище цілі)
           - entity: switch.kotel_tsyrkuliatsiinyi_nasos
             name: Фактичний стан насоса
           - entity: binary_sensor.kotel_zasuvka_nasosa_latch
@@ -328,7 +334,7 @@ views:
           - entity: sensor.kotel_versiia_esphome
             name: Версія ESPHome
           - entity: button.kotel_perezavantazhyty_esp32
-            name: Перезавантажити ESP32 (скине у Ручний + поз. 1!)
+            name: Перезавантажити ESP32 (скине у Ручний + поз. 2 [1.00]!)
 
       # --- Внутрішня телеметрія алгоритму / Internal algorithm telemetry ---
       - type: entities
@@ -338,19 +344,25 @@ views:
           - entity: sensor.kotel_aktyvnyi_datchyk_kimnaty
             name: Активний датчик кімнати
           - entity: sensor.kotel_efektyvna_tsil_eff
-            name: Ефективна ціль (temp_zad + zad_shift)
-          - entity: sensor.kotel_baza_trendu_base
-            name: База тренду (temp_room_old)
+            name: Ціль (temp_zad)
+          - entity: sensor.kotel_potreba_v_tepli_pd
+            name: Потреба в теплі PD (%)
+          - entity: sensor.kotel_shvydkist_zminy_t
+            name: Швидкість зміни Т (°C/хв)
+          - entity: sensor.kotel_robota_nasosa_duty
+            name: Робота насоса у вікні (%)
+          - entity: sensor.kotel_vymknen_nasosa_1h
+            name: Вимкнень насоса у вікні (1 год)
+          - entity: sensor.kotel_povorotiv_klapana_24h
+            name: Поворотів клапана за добу (24 год)
           - entity: sensor.kotel_vidkhylennia_vid_zadanoi
             name: Відхилення (dif)
-          - entity: sensor.kotel_trend_temperatury_kimnaty
-            name: Тренд (trend)
           - entity: sensor.kotel_baza_vulytsi_out
             name: База вуличної Т (temp_outdoor_base)
           - entity: number.kotel_pozytsiia_klapana
-            name: Індекс серво (0–25)
+            name: Індекс серво (0–26)
           - entity: sensor.kotel_shkala_klapana
-            name: Шкала ручки (0 / 1.00–7.00)
+            name: Шкала ручки (0 / 0.75 / 1.00–7.00)
           - entity: binary_sensor.kotel_zhyvlennia_servo_relay_1
             name: Реле 1 — живлення серво (5 с)
           - entity: binary_sensor.kotel_zasuvka_nasosa_latch
@@ -395,8 +407,9 @@ views:
           - Серво PWM: `GPIO18` | Реле 1 (+V серво): `GPIO25` | Реле 2 (насос): `GPIO26`
           - Енкодер EC11: `GPIO32` (CLK), `GPIO33` (DT), `GPIO27` (SW)
 
-          **Старт після ребута:** режим **Ручний**, клапан **1 (`1.00`)**, насос **Авто (>35 °C)**.
+          **Старт після ребута:** режим **Ручний**, клапан **2 (`1.00`)**, насос **Авто (>35 °C)**.
 
-          **Кроки `Situation()`:**
-          `dif > 0.25 & trend > -0.125 → -4` | `dif < -0.25 & trend < 0.125 → +4`
-          `dif > 0.125 & trend >= 0 → -2` | `dif < -0.125 & trend <= 0 → +2`
+          **Адаптивна логіка (v5):**
+          - Мін. клапан в Авто: **крок 3 (`1.25`)**.
+          - Швидкий контур (насос): вимкнення при перегріві / PD-прогнозі, анти-дребізг 3 хв, аварійне увімкнення при воді ≥ 82 °C.
+          - Повільний контур (клапан): -1 крок при частих вимкненнях насоса, +1 при безперервній роботі з недогрівом, пауза ≥ 45 хв і ліміт поворотів/добу.

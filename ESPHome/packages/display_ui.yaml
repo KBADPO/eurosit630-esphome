@@ -59,9 +59,9 @@ globals:
   - id: edit_temp_zad             # Буфер редагування цільової Т / Edit buffer for target temp
     type: float
     initial_value: '24.0'
-  - id: edit_valve_pos            # Буфер редагування позиції клапана (0..25) / Edit buffer for valve
+  - id: edit_valve_pos            # Буфер редагування позиції клапана (0..26) / Edit buffer for valve
     type: int
-    initial_value: '1'
+    initial_value: '2'
   - id: edit_menu_int             # Буфер редагування цілого пункту меню / Edit buffer for menu item
     type: int
     initial_value: '0'
@@ -77,7 +77,7 @@ globals:
   # Запит застосування змін через number.set / select.set_index
   # Pending UI commit command via number.set / select.set_index:
   # 0 = none, 1 = temp_zad, 2 = valve_position, 3 = mode_select, 4 = pump_mode,
-  # 5 = pump_on_temp, 6 = cycle_select, 7 = hour_down, 8 = hour_up, 9 = room_source
+  # 5 = pump_on_temp, 6 = valve_auto_min, 7 = valve_cooldown_min, 8 = room_source
   - id: ui_apply_cmd
     type: int
     initial_value: '0'
@@ -160,22 +160,18 @@ display:
       float water_out = id(temp_water_out_sensor).state;
       float water_in = id(temp_water_in_sensor).state;
       float gas = id(temp_gas_sensor).state;
-      float zad_base = id(temp_zad).state;
-      float zad_eff = zad_base + id(zad_shift);
+      float zad_eff = id(temp_zad).state;
       int pos = (int) lroundf(id(valve_position).state);
       if (pos < 0) pos = 0;
-      if (pos > 25) pos = 25;
+      if (pos > 26) pos = 26;
 
       auto fmt_valve = [](int p, char *buf, size_t n) {
         if (p <= 0) snprintf(buf, n, "Зап");
-        else snprintf(buf, n, "%.2f", p / 4.0f + 0.75f);
+        else snprintf(buf, n, "%.2f", p / 4.0f + 0.50f);
       };
 
       // --- Статус-бар (y = 0..15) / Top status bar (y = 0..15) ---
-      const char *mode_short = "РУЧН";
-      if (mode == 1) mode_short = "АВТО";
-      else if (mode == 2) mode_short = "А±0.5";
-      else if (mode == 3) mode_short = "А±1.0";
+      const char *mode_short = (mode == 1) ? "АВТО" : "РУЧН";
       it.print(0, 1, id(font_sm), mode_short);
 
       // Індикатор пальника (трикутник) / Burner flame triangle indicator
@@ -216,16 +212,16 @@ display:
           if (id(edit_valve_pos) == 0) {
             it.print(28, 30, id(font_lg), "0 ЗАП");
           } else {
-            it.printf(34, 30, id(font_lg), "%.2f", id(edit_valve_pos) / 4.0f + 0.75f);
+            it.printf(34, 30, id(font_lg), "%.2f", id(edit_valve_pos) / 4.0f + 0.50f);
           }
         }
         it.print(0, 53, id(font_sm), "Клік: ОК   Довго: СКАС");
         return;
       }
 
-      // --- РЕЖИМ 3: Меню налаштувань (8 пунктів) / Mode 3: Settings menu (8 items) ---
+      // --- РЕЖИМ 3: Меню налаштувань (7 пунктів) / Mode 3: Settings menu (7 items) ---
       if (id(ui_state) == 3) {
-        const int total_items = 8;
+        const int total_items = 7;
         int cur = id(menu_idx);
         int top = cur - 1;
         if (top < 0) top = 0;
@@ -244,8 +240,7 @@ display:
           if (idx == 0) {
             label = "Режим";
             int m = (v_show >= 0) ? v_show : mode;
-            const char *opts[4] = {"Ручн", "Авто", "А±0.5", "А±1.0"};
-            snprintf(val_buf, sizeof(val_buf), "%s", opts[(m >= 0 && m <= 3) ? m : 0]);
+            snprintf(val_buf, sizeof(val_buf), "%s", (m == 1) ? "Авто" : "Ручн");
           } else if (idx == 1) {
             label = "Насос";
             int pm = (v_show >= 0) ? v_show : (int) id(pump_mode).active_index().value_or(0);
@@ -256,19 +251,14 @@ display:
             int thr = (v_show >= 0) ? v_show : (int) lroundf(id(pump_on_temp).state);
             snprintf(val_buf, sizeof(val_buf), "%d°C", thr);
           } else if (idx == 3) {
-            label = "Цикл";
-            int ci = (v_show >= 0) ? v_show : (int) id(cycle_select).active_index().value_or(1);
-            const char *opts[4] = {"30 хв", "60 хв", "120 хв", "240 хв"};
-            snprintf(val_buf, sizeof(val_buf), "%s", opts[(ci >= 0 && ci <= 3) ? ci : 1]);
+            label = "Мін. кл.";
+            int vm = (v_show >= 0) ? v_show : (int) lroundf(id(valve_auto_min).state);
+            snprintf(val_buf, sizeof(val_buf), "%.2f", vm / 4.0f + 0.50f);
           } else if (idx == 4) {
-            label = "Зниж. з";
-            int hd = (v_show >= 0) ? v_show : (int) lroundf(id(hour_down).state);
-            snprintf(val_buf, sizeof(val_buf), "%02d:00", hd);
+            label = "Пауза кл.";
+            int cd = (v_show >= 0) ? v_show : (int) lroundf(id(valve_cooldown_min).state);
+            snprintf(val_buf, sizeof(val_buf), "%d хв", cd);
           } else if (idx == 5) {
-            label = "Підв. з";
-            int hu = (v_show >= 0) ? v_show : (int) lroundf(id(hour_up).state);
-            snprintf(val_buf, sizeof(val_buf), "%02d:00", hu);
-          } else if (idx == 6) {
             label = "Датчик";
             int rs = (v_show >= 0) ? v_show : (int) id(room_source_select).active_index().value_or(0);
             snprintf(val_buf, sizeof(val_buf), "%s", (rs == 0) ? "Zigbee" : "Провід");
@@ -310,11 +300,7 @@ display:
         it.print(126, 31, id(font_sm), TextAlign::TOP_RIGHT, src_tag);
 
         if (mode != 0) {
-          if (id(zad_shift) < -0.01f) {
-            it.printf(0, 48, id(font_md), "Ц:%.1f°↓", zad_eff);
-          } else {
-            it.printf(0, 48, id(font_md), "Ц:%.1f°", zad_eff);
-          }
+          it.printf(0, 48, id(font_md), "Ц:%.1f°", zad_eff);
           it.printf(127, 48, id(font_md), TextAlign::TOP_RIGHT,
                     id(servo_busy) ? "К:%s*" : "К:%s", vbuf);
         } else {
@@ -348,14 +334,14 @@ display:
         } else {
           it.print(0, 31, id(font_sm), "Відх:--   Тр:--");
         }
-        int cyc = atoi(id(cycle_select).current_option().c_str());
         float out_t = id(temp_outdoor_ha).state;
         bool out_ok = (id(ha_offline_sec) < 30) && !std::isnan(out_t);
         if (out_ok) {
-          it.printf(0, 42, id(font_sm), "Ц:%d хв Вул:%.0f°", cyc, out_t);
+          it.printf(0, 42, id(font_sm), "Ход:%d Вул:%.0f° Н:%.0f%%",
+                    id(valve_moves_today), out_t, id(pump_duty_pct));
         } else {
-          int thr = (int) lroundf(id(pump_on_temp).state);
-          it.printf(0, 42, id(font_sm), "Цикл:%d хв  Пор:%d°", cyc, thr);
+          it.printf(0, 42, id(font_sm), "Ходів:%d Н:%.0f%%",
+                    id(valve_moves_today), id(pump_duty_pct));
         }
         it.print(0, 53, id(font_sm), "Клік:ред  Довго:меню");
       }
@@ -404,26 +390,19 @@ script:
           condition:
             lambda: return id(ui_apply_cmd) == 6;
           then:
-            - select.set_index:
-                id: cycle_select
-                index: !lambda return (int) lroundf(id(ui_apply_val));
+            - number.set:
+                id: valve_auto_min
+                value: !lambda return id(ui_apply_val);
       - if:
           condition:
             lambda: return id(ui_apply_cmd) == 7;
           then:
             - number.set:
-                id: hour_down
+                id: valve_cooldown_min
                 value: !lambda return id(ui_apply_val);
       - if:
           condition:
             lambda: return id(ui_apply_cmd) == 8;
-          then:
-            - number.set:
-                id: hour_up
-                value: !lambda return id(ui_apply_val);
-      - if:
-          condition:
-            lambda: return id(ui_apply_cmd) == 9;
           then:
             - select.set_index:
                 id: room_source_select
@@ -458,23 +437,24 @@ script:
           } else if (id(ui_state) == 2) {
             int v = id(edit_valve_pos) + dir;
             if (v < 0) v = 0;
-            if (v > 25) v = 25;
+            if (v > 26) v = 26;
             id(edit_valve_pos) = v;
           } else if (id(ui_state) == 3) {
             if (!id(menu_editing)) {
               int m = id(menu_idx) + dir;
-              if (m < 0) m = 7;
-              if (m > 7) m = 0;
+              if (m < 0) m = 6;
+              if (m > 6) m = 0;
               id(menu_idx) = m;
             } else {
-              int v = id(edit_menu_int) + dir;
               int idx = id(menu_idx);
-              if (idx == 0) { if (v < 0) v = 3; if (v > 3) v = 0; }
+              int step_dir = (idx == 4) ? (dir * 5) : dir;
+              int v = id(edit_menu_int) + step_dir;
+              if (idx == 0) { if (v < 0) v = 1; if (v > 1) v = 0; }
               else if (idx == 1) { if (v < 0) v = 2; if (v > 2) v = 0; }
               else if (idx == 2) { if (v < 20) v = 20; if (v > 60) v = 60; }
-              else if (idx == 3) { if (v < 0) v = 3; if (v > 3) v = 0; }
-              else if (idx == 4 || idx == 5) { if (v < 0) v = 23; if (v > 23) v = 0; }
-              else if (idx == 6) { if (v < 0) v = 1; if (v > 1) v = 0; }
+              else if (idx == 3) { if (v < 2) v = 2; if (v > 10) v = 10; }
+              else if (idx == 4) { if (v < 15) v = 15; if (v > 180) v = 180; }
+              else if (idx == 5) { if (v < 0) v = 1; if (v > 1) v = 0; }
               id(edit_menu_int) = v;
             }
           }
@@ -495,9 +475,9 @@ script:
             int mode = (int) id(mode_select).active_index().value_or(0);
             if (mode == 0) {
               float st = id(valve_position).state;
-              int p = std::isnan(st) ? 1 : (int) lroundf(st);
+              int p = std::isnan(st) ? 2 : (int) lroundf(st);
               if (p < 0) p = 0;
-              if (p > 25) p = 25;
+              if (p > 26) p = 26;
               id(edit_valve_pos) = p;
               id(ui_state) = 2;
             } else {
@@ -516,7 +496,7 @@ script:
             id(ui_state) = 0;
           } else if (id(ui_state) == 3) {
             int idx = id(menu_idx);
-            if (idx == 7) {
+            if (idx == 6) {
               id(menu_editing) = false;
               id(ui_state) = 0;
               id(ui_page) = 0;
@@ -524,10 +504,9 @@ script:
               if (idx == 0) id(edit_menu_int) = (int) id(mode_select).active_index().value_or(0);
               else if (idx == 1) id(edit_menu_int) = (int) id(pump_mode).active_index().value_or(0);
               else if (idx == 2) id(edit_menu_int) = (int) lroundf(id(pump_on_temp).state);
-              else if (idx == 3) id(edit_menu_int) = (int) id(cycle_select).active_index().value_or(1);
-              else if (idx == 4) id(edit_menu_int) = (int) lroundf(id(hour_down).state);
-              else if (idx == 5) id(edit_menu_int) = (int) lroundf(id(hour_up).state);
-              else if (idx == 6) id(edit_menu_int) = (int) id(room_source_select).active_index().value_or(0);
+              else if (idx == 3) id(edit_menu_int) = (int) lroundf(id(valve_auto_min).state);
+              else if (idx == 4) id(edit_menu_int) = (int) lroundf(id(valve_cooldown_min).state);
+              else if (idx == 5) id(edit_menu_int) = (int) id(room_source_select).active_index().value_or(0);
               id(menu_editing) = true;
             } else {
               id(ui_apply_val) = (float) id(edit_menu_int);

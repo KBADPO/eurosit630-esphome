@@ -20,8 +20,8 @@ sensor:
     entity_category: diagnostic
     update_interval: 60s
 
-  # Ефективна цільова Т (temp_zad + годинне зміщення zad_shift)
-  # Effective target temperature (temp_zad + schedule offset zad_shift)
+  # Цільова температура (єдине значення temp_zad для HA та OLED)
+  # Effective target temperature (single temp_zad for HA & OLED)
   - platform: template
     name: "Ефективна ціль (eff)"
     id: effective_target_sensor
@@ -31,9 +31,65 @@ sensor:
     entity_category: diagnostic
     update_interval: 30s
     lambda: |-
-      float tz = id(temp_zad).state;
-      if (std::isnan(tz)) return NAN;
-      return tz + id(zad_shift);
+      return id(temp_zad).state;
+
+  # Шпаруватість (duty cycle) роботи насоса у поточному вікні (%)
+  # Pump duty cycle in the current rolling window (%)
+  - platform: template
+    name: "Робота насоса (duty)"
+    id: pump_duty_sensor
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      return id(pump_duty_pct);
+
+  # Кількість вимкнень насоса у поточному вікні (за перевищенням Т)
+  # Pump OFF count in the current window (room overshoot)
+  - platform: template
+    name: "Вимкнень насоса (1h)"
+    id: pump_off_count_sensor
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      return (float) id(pump_off_events);
+
+  # Кількість авто-поворотів клапана за поточну добу
+  # Automatic valve moves count today
+  - platform: template
+    name: "Поворотів клапана (24h)"
+    id: valve_moves_today_sensor
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      return (float) id(valve_moves_today);
+
+  # Діагностична потреба в теплі PD (0..100%)
+  # Diagnostic PD heating demand (0..100%)
+  - platform: template
+    name: "Потреба в теплі (PD)"
+    id: pid_demand_sensor
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      return id(pid_demand_pct);
+
+  # Згладжена швидкість зміни Т кімнати (°C/хв)
+  # Smoothed room temperature rate (°C/min)
+  - platform: template
+    name: "Швидкість зміни Т"
+    id: room_rate_sensor
+    unit_of_measurement: "°C/хв"
+    accuracy_decimals: 3
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      return id(room_rate_per_min);
 
   # База тренду кімнати (температура на початок поточного циклу)
   # Room trend baseline (temperature at the start of current cycle)
@@ -106,8 +162,8 @@ binary_sensor:
       return id(pump_latched);
 
 button:
-  # Програмне перезавантаження ESP32 (поверне клапан у 1 та Ручний режим!)
-  # Software ESP32 reboot (resets valve to 1 and Manual mode on boot!)
+  # Програмне перезавантаження ESP32 (поверне клапан у 2 [1.00] та Ручний режим!)
+  # Software ESP32 reboot (resets valve to 2 [1.00] and Manual mode on boot!)
   - platform: restart
     name: "Перезавантажити ESP32"
     entity_category: diagnostic

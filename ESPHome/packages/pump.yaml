@@ -1,17 +1,39 @@
 # =====================================================================
 # Пакет циркуляційного насоса: Реле 2 (GPIO26, Active LOW), засувка
-# авто-увімкнення при воді > 35 °C + керування з Home Assistant і OLED.
+# авто-увімкнення при воді > 35 °C + регулювання за кімнатною Т в «Авто»
+# з анти-дребізгом, захистом від перегріву води та лічильником вимкнень.
 # Circulation pump package: Relay 2 (GPIO26, Active LOW), auto-latching
-# turn-on when water > 35 °C + manual override from Home Assistant & OLED.
+# turn-on when water > 35 °C + room-temp cycling in "Auto" mode with
+# anti-short-cycle dwell, overheat safety, and OFF-event tracking.
 # =====================================================================
 
 globals:
-  - id: pump_latched              # true = засувка спрацювала / true = auto-latch active
+  - id: pump_latched              # true = засувка спрацювала (> порогу води) / auto-latch active
     type: bool
     initial_value: 'false'
+  - id: pump_room_pause           # true = пауза насоса через перевищення Т кімнати / room overshoot pause
+    type: bool
+    initial_value: 'false'
+  - id: pump_dwell_sec            # Секунди з останньої зміни стану насоса / Seconds since last toggle
+    type: int
+    initial_value: '999'
+  - id: pump_off_events           # Вимкнення насоса в поточному вікні / OFF events in current window
+    type: int
+    initial_value: '0'
+  - id: pump_off_events_last      # Вимкнення насоса за останнє вікно / OFF events in last window
+    type: int
+    initial_value: '0'
+  - id: pump_on_sec_win           # Секунди роботи насоса у вікні / Pump ON seconds in window
+    type: int
+    initial_value: '0'
+  - id: pump_total_sec_win        # Загальна тривалість вікна (с) / Total window seconds
+    type: int
+    initial_value: '0'
+  - id: pump_duty_pct             # Шпаруватість (duty cycle) насоса (%) / Pump duty cycle (%)
+    type: float
+    initial_value: '100.0'
 
-# Поріг авто-увімкнення насоса (зберігається у flash)
-# Pump auto-on water temperature threshold (stored in flash)
+# Пороги насоса (зберігаються у flash) / Pump thresholds (stored in flash)
 number:
   - platform: template
     name: "Поріг увімкнення насоса"
@@ -21,6 +43,32 @@ number:
     max_value: 60.0
     step: 1.0
     initial_value: 35.0
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Гістерезис увімкнення насоса нижче цільової Т / Turn-on offset below target
+  - platform: template
+    name: "Гістерезис увімк. насоса (ON)"
+    id: pump_hyst_on
+    unit_of_measurement: "°C"
+    min_value: 0.05
+    max_value: 1.0
+    step: 0.05
+    initial_value: 0.10
+    mode: box
+    optimistic: true
+    restore_value: true
+
+  # Гістерезис вимкнення насоса вище цільової Т / Turn-off offset above target
+  - platform: template
+    name: "Гістерезис вимк. насоса (OFF)"
+    id: pump_hyst_off
+    unit_of_measurement: "°C"
+    min_value: 0.05
+    max_value: 1.0
+    step: 0.05
+    initial_value: 0.15
     mode: box
     optimistic: true
     restore_value: true
@@ -42,6 +90,8 @@ select:
     on_value:
       - lambda: |-
           int idx = (int) id(pump_mode).active_index().value_or(0);
+          id(pump_room_pause) = false;
+          id(pump_dwell_sec) = 0;
           if (idx == 1) {
             // Примусово УВІМК / Force ON
             id(pump_latched) = true;
