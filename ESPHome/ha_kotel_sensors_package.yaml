@@ -30,6 +30,74 @@ input_select:
       - "Дитяча"
     initial: "Спальня"
 
+input_boolean:
+  # Віртуальний індикатор потреби в теплі для Generic Thermostat.
+  # НЕ керує реле насоса напряму — усім залізом автономно керує ESP32.
+  # Virtual heat-demand switch for Generic Thermostat.
+  # Does NOT drive the pump relay directly — ESP32 owns all hardware control.
+  kotel_thermostat_demand:
+    name: "Котел: запит тепла (Generic Thermostat)"
+    icon: mdi:fire-alert
+
+# Generic Thermostat створюється як UI Helper у Home Assistant:
+# Налаштування -> Пристрої та служби -> Допоміжні елементи -> Generic Thermostat
+#   - Назва (Name): Котел термостат   (створить climate.kotel_termostat)
+#   - Вимикач / Heater: input_boolean.kotel_thermostat_demand
+#   - Датчик Т / Target sensor: sensor.kotel_temperatura_kimnaty
+#   - Мін/Макс Т: 15 / 30 °C, крок 0.1 °C, гістерезис 0.1 / 0.15 °C
+#   - Пресети: comfort / home / sleep / away (редагуються прямо у UI!)
+#
+# Generic Thermostat is created as a UI Helper in Home Assistant:
+# Settings -> Devices & Services -> Helpers -> Generic Thermostat
+#   - Name: Котел термостат           (creates climate.kotel_termostat)
+#   - Heater: input_boolean.kotel_thermostat_demand
+#   - Target sensor: sensor.kotel_temperatura_kimnaty
+#   - Min/Max: 15 / 30 °C, precision 0.1 °C, cold/hot tolerance 0.1 / 0.15 °C
+#   - Presets: comfort / home / sleep / away (editable right in the UI!)
+
+# Мінімальна синхронізація уставки між Generic Thermostat (HA / Scheduler)
+# і number.*_zadana_temperatura_kimnaty на ESP32 (автономна логіка лишається на ESP32).
+# Minimal setpoint bridge between Generic Thermostat (HA / Scheduler) and ESP32 temp_zad.
+automation:
+  - id: kotel_sync_thermostat_to_esp
+    alias: "Котел: синхронізація термостата -> ESP32"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: climate.kotel_termostat
+        attribute: temperature
+    condition:
+      - condition: template
+        value_template: >-
+          {% set t = state_attr('climate.kotel_termostat', 'temperature') %}
+          {% set n = states('number.kotel_zadana_temperatura_kimnaty') %}
+          {{ is_number(t) and is_number(n) and (t | float - n | float) | abs > 0.05 }}
+    action:
+      - service: number.set_value
+        target:
+          entity_id: number.kotel_zadana_temperatura_kimnaty
+        data:
+          value: "{{ state_attr('climate.kotel_termostat', 'temperature') | float | round(1) }}"
+
+  - id: kotel_sync_esp_to_thermostat
+    alias: "Котел: синхронізація ESP32 -> термостат"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: number.kotel_zadana_temperatura_kimnaty
+    condition:
+      - condition: template
+        value_template: >-
+          {% set t = state_attr('climate.kotel_termostat', 'temperature') %}
+          {% set n = states('number.kotel_zadana_temperatura_kimnaty') %}
+          {{ is_number(t) and is_number(n) and (t | float - n | float) | abs > 0.05 }}
+    action:
+      - service: climate.set_temperature
+        target:
+          entity_id: climate.kotel_termostat
+        data:
+          temperature: "{{ states('number.kotel_zadana_temperatura_kimnaty') | float | round(1) }}"
+
 template:
   - sensor:
       # Активний Zigbee-датчик кімнати -> підписано ESPHome (temp_room_ha).

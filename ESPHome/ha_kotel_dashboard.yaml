@@ -2,26 +2,28 @@
 # Home Assistant Lovelace Dashboard для регулятора котла EUROSIT Sit 630
 # Home Assistant Lovelace Dashboard for the EUROSIT Sit 630 Boiler Controller
 #
-# 4 вкладки / 4 tabs (100% стандартні картки HA, без HACS / built-in HA cards only):
-#   1. Огляд і керування / Overview & Control
-#   2. Графіки / Charts (24h history + 7d statistics)
-#   3. Налаштування / Settings (schedule, pump, weather feed-forward, sensors)
-#   4. Відладка / Diagnostics & Debug (ESP32 health, internals, logbook)
+# Використовує кастомні HACS-картки / Uses HACS custom cards:
+#   - Mushroom (chips, title, select, number, entity, climate)
+#   - Scheduler Card (custom:scheduler-card) + scheduler-component
+#   - apexcharts-card (custom:apexcharts-card)
+#   - mini-graph-card (custom:mini-graph-card)
+#   - Multiple Entity Row (custom:multiple-entity-row)
+#   - auto-entities (custom:auto-entities)
+#   - card-mod (card_mod CSS styling)
+#
+# 4 вкладки / 4 tabs:
+#   1. Огляд / Overview (Mushroom + Generic Thermostat + Scheduler Card + mini-graph-card)
+#   2. Графіки / Charts (apexcharts-card 24h + 7d statistics)
+#   3. Налаштування / Settings (adaptive control, pump, weather feed-forward, sensors)
+#   4. Відладка / Diagnostics & Debug (ESP32 health, internals, apexcharts, auto-entities, logbook)
 #
 # Встановлення у Home Assistant / Installation in Home Assistant:
-#   1. Налаштування -> Панелі -> Додати панель -> Нова панель із нуля
-#      Settings -> Dashboards -> Add Dashboard -> New dashboard from scratch
-#   2. Відкрийте панель -> (три крапки зверху праворуч) -> Редагувати панель
-#      -> (три крапки) -> Редактор конфігурації (Raw YAML)
-#      Open dashboard -> menu (top right) -> Edit Dashboard -> Raw configuration editor
-#   3. Вставте вміст цього файлу та натисніть «Зберегти» / Paste and Save.
-#
-# Примітка / Note on entity_id:
-#   Home Assistant генерує entity_id шляхом транслітерації кириличних назв
-#   сутностей ESPHome. Якщо якась картка покаже "Entity not found", звірте
-#   точний entity_id у Налаштування -> Пристрої та служби -> ESPHome -> Котел.
-#   Home Assistant derives entity_id by transliterating Ukrainian entity names.
-#   If any card reports "Entity not found", verify exact IDs under ESPHome -> Котел.
+#   1. Додайте ha_kotel_sensors_package.yaml у packages (створює climate.kotel_termostat).
+#      Add ha_kotel_sensors_package.yaml to packages (creates climate.kotel_termostat).
+#   2. Переконайтеся, що встановлена інтеграція scheduler-component (для Scheduler Card).
+#      Ensure scheduler-component integration is installed (required by Scheduler Card).
+#   3. Відкрийте панель -> Редагувати -> Raw YAML -> вставте вміст файлу -> Зберегти.
+#      Open dashboard -> Edit -> Raw configuration editor -> paste -> Save.
 # =====================================================================
 
 title: Котел EUROSIT 630
@@ -33,65 +35,260 @@ views:
     path: overview
     icon: mdi:fire
     cards:
-      # --- Основні показники (плитки) / Key status tiles ---
+      # --- Верхня панель швидкого статусу (Mushroom Chips) / Top status chips ---
+      - type: custom:mushroom-chips-card
+        alignment: center
+        chips:
+          - type: entity
+            entity: binary_sensor.kotel_palnyk
+            name: Пальник
+            icon_color: deep-orange
+          - type: entity
+            entity: switch.kotel_tsyrkuliatsiinyi_nasos
+            name: Насос
+            icon_color: blue
+            tap_action:
+              action: toggle
+          - type: entity
+            entity: sensor.kotel_shkala_klapana
+            icon: mdi:dial
+            icon_color: green
+          - type: entity
+            entity: sensor.kotel_aktyvnyi_datchyk_kimnaty
+            icon: mdi:thermometer-check
+            icon_color: cyan
+          - type: entity
+            entity: sensor.kotel_outdoor_temp_ha
+            icon: mdi:weather-partly-cloudy
+            icon_color: light-blue
+          - type: entity
+            entity: binary_sensor.kotel_status_esp32
+            icon: mdi:chip
+            icon_color: teal
+
+      # --- Generic Thermostat (climate.kotel_termostat) ---
+      - type: thermostat
+        entity: climate.kotel_termostat
+        name: Термостат котла
+        features:
+          - type: climate-hvac-modes
+            hvac_modes:
+              - "heat"
+              - "off"
+          - type: climate-preset-modes
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 16px;
+              box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+            }
+
+      # --- Планувальник температур на день та тиждень (Scheduler Card) ---
+      # --- Daily & weekly temperature scheduler (Scheduler Card) ---
+      - type: custom:scheduler-card
+        title: Планувальник температур (день / тиждень)
+        include:
+          - climate.kotel_termostat
+          - number.kotel_zadana_temperatura_kimnaty
+        discover_existing: false
+        show_header_toggle: true
+        show_add_button: true
+        time_step: 15
+        sort_by:
+          - state
+          - relative-time
+        display_options:
+          primary_info: default
+          secondary_info:
+            - relative-time
+            - additional-tasks
+          icon: action
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 16px;
+            }
+
+      # --- Оперативні міні-графіки (mini-graph-card) / Quick sparklines ---
       - type: grid
         columns: 2
         square: false
         cards:
-          - type: tile
+          - type: custom:mini-graph-card
+            name: Кімната / Ціль
+            icon: mdi:home-thermometer
+            hours_to_show: 6
+            points_per_hour: 6
+            line_width: 2
+            show:
+              labels: true
+              legend: false
+              icon_adaptive_color: true
+            entities:
+              - entity: sensor.kotel_temperatura_kimnaty
+                name: Кімната
+                color: "#ffb300"
+              - entity: sensor.kotel_efektyvna_tsil_eff
+                name: Ціль (еф.)
+                color: "#26a69a"
+                show_state: false
+                show_fill: false
+                smoothing: false
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
+          - type: custom:mini-graph-card
+            name: Вода подача / обратка
+            icon: mdi:water-thermometer
+            hours_to_show: 6
+            points_per_hour: 6
+            line_width: 2
+            show:
+              labels: true
+              legend: false
+            entities:
+              - entity: sensor.kotel_temperatura_vody_vykhid
+                name: Подача
+                color: "#ef5350"
+              - entity: sensor.kotel_temperatura_vody_vkhid
+                name: Обратка
+                color: "#42a5f5"
+                show_state: false
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
+          - type: custom:mini-graph-card
+            name: Димохід
+            icon: mdi:smoke
+            hours_to_show: 6
+            points_per_hour: 6
+            line_width: 2
+            show:
+              labels: true
+              legend: false
+            color_thresholds:
+              - value: 40
+                color: "#607d8b"
+              - value: 70
+                color: "#fb8c00"
+              - value: 110
+                color: "#e53935"
+            entities:
+              - entity: sensor.kotel_temperatura_vidkhidnykh_haziv
+                name: Відхідні гази
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
+          - type: custom:mini-graph-card
+            name: Клапан (0–7)
+            icon: mdi:dial
+            hours_to_show: 6
+            points_per_hour: 6
+            line_width: 2
+            smoothing: false
+            lower_bound: 0
+            upper_bound: 7
+            show:
+              labels: true
+              legend: false
+            entities:
+              - entity: sensor.kotel_shkala_klapana
+                name: Шкала
+                color: "#66bb6a"
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
+
+      # --- Швидке керування котлом (Mushroom + Multiple Entity Row) ---
+      - type: custom:mushroom-title-card
+        subtitle: Швидке керування
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: custom:mushroom-select-card
+            entity: select.kotel_rezhym_rehuliuvannia
+            name: Режим котла
+            icon: mdi:auto-mode
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
+          - type: custom:mushroom-select-card
+            entity: select.kotel_rezhym_nasosa
+            name: Режим насоса
+            icon: mdi:pump
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
+          - type: custom:mushroom-number-card
+            entity: number.kotel_zadana_temperatura_kimnaty
+            name: Цільова Т (ESP32)
+            icon: mdi:thermometer-chevron-up
+            display_mode: buttons
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
+          - type: custom:mushroom-number-card
+            entity: number.kotel_pozytsiia_klapana
+            name: Клапан (0–25)
+            icon: mdi:dial
+            display_mode: buttons
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
+
+      # --- Компактне зведення сутностей (Multiple Entity Row) ---
+      - type: entities
+        title: Поточні параметри
+        show_header_toggle: false
+        entities:
+          - type: custom:multiple-entity-row
+            entity: sensor.kotel_temperatura_vody_vykhid
+            name: Вода в котлі
+            icon: mdi:water-boiler
+            state_header: Подача
+            entities:
+              - entity: sensor.kotel_temperatura_vody_vkhid
+                name: Обратка
+              - entity: sensor.kotel_delta_vody_dt
+                name: ΔT
+          - type: custom:multiple-entity-row
             entity: sensor.kotel_temperatura_kimnaty
             name: Кімната
             icon: mdi:home-thermometer
-            color: amber
-          - type: tile
-            entity: sensor.kotel_aktyvnyi_datchyk_kimnaty
-            name: Активний датчик
-            icon: mdi:thermometer-check
-            color: cyan
-          - type: tile
-            entity: binary_sensor.kotel_palnyk
-            name: Пальник
-            icon: mdi:fire
-            color: deep-orange
-          - type: tile
-            entity: switch.kotel_tsyrkuliatsiinyi_nasos
-            name: Насос
-            icon: mdi:pump
-            color: blue
-            tap_action:
-              action: toggle
-          - type: tile
-            entity: sensor.kotel_temperatura_vody_vykhid
-            name: Вода вихід
-            icon: mdi:water-thermometer
-            color: red
-          - type: tile
-            entity: sensor.kotel_temperatura_vody_vkhid
-            name: Вода вхід
-            icon: mdi:water-thermometer-outline
-            color: blue
-          - type: tile
-            entity: sensor.kotel_delta_vody_dt
-            name: Дельта води (ΔT)
-            icon: mdi:thermometer-lines
-            color: teal
-          - type: tile
-            entity: sensor.kotel_temperatura_vidkhidnykh_haziv
-            name: Димохід
-            icon: mdi:smoke
-            color: orange
-          - type: tile
-            entity: sensor.kotel_shkala_klapana
-            name: Шкала клапана
-            icon: mdi:dial
-            color: green
-          - type: tile
-            entity: sensor.kotel_outdoor_temp_ha
-            name: Вулиця
-            icon: mdi:weather-partly-cloudy
-            color: light-blue
+            state_header: Факт
+            entities:
+              - entity: sensor.kotel_efektyvna_tsil_eff
+                name: Ціль
+              - entity: sensor.kotel_outdoor_temp_ha
+                name: Вулиця
+          - entity: input_select.kotel_room_sensor
+            name: Кімнатний датчик (HA)
+          - entity: select.kotel_dzherelo_temperatury_kimnaty
+            name: Джерело кімнатної Т
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
-      # --- Індикатори клапана та води / Valve & boiler water gauges ---
+      # --- Стрілочні індикатори клапана та води / Gauges ---
       - type: horizontal-stack
         cards:
           - type: gauge
@@ -109,6 +306,11 @@ views:
                 color: "#ff9800"
               - from: 6
                 color: "#f44336"
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
           - type: gauge
             entity: sensor.kotel_temperatura_vody_vykhid
             name: Вода вихід (°C)
@@ -124,99 +326,210 @@ views:
                 color: "#ff9800"
               - from: 80
                 color: "#f44336"
-
-      # --- Швидке керування / Quick control ---
-      - type: entities
-        title: Керування котлом
-        show_header_toggle: false
-        entities:
-          - entity: select.kotel_rezhym_rehuliuvannia
-            name: Режим регулювання
-          - entity: number.kotel_zadana_temperatura_kimnaty
-            name: Задана температура кімнати
-          - entity: number.kotel_pozytsiia_klapana
-            name: Позиція клапана (0–25)
-          - entity: input_select.kotel_room_sensor
-            name: Кімнатний датчик (HA)
-          - entity: select.kotel_dzherelo_temperatury_kimnaty
-            name: Джерело кімнатної Т
-          - entity: select.kotel_rezhym_nasosa
-            name: Режим насоса
-          - entity: switch.kotel_tsyrkuliatsiinyi_nasos
-            name: Циркуляційний насос
-
-      # --- Короткий оперативний графік (6 год) / Quick 6h trend ---
-      - type: history-graph
-        title: Оперативний графік (6 год)
-        hours_to_show: 6
-        entities:
-          - entity: sensor.kotel_temperatura_kimnaty
-            name: Кімната
-          - entity: sensor.kotel_efektyvna_tsil_eff
-            name: Ціль (еф.)
-          - entity: sensor.kotel_temperatura_vody_vykhid
-            name: Вода вихід
-          - entity: sensor.kotel_temperatura_vody_vkhid
-            name: Вода вхід
+            card_mod:
+              style: |
+                ha-card {
+                  border-radius: 14px;
+                }
 
   # ===================================================================
-  # ВКЛАДКА 2: ГРАФІКИ / TAB 2: CHARTS & ANALYTICS
+  # ВКЛАДКА 2: ГРАФІКИ / TAB 2: CHARTS & ANALYTICS (ApexCharts)
   # ===================================================================
   - title: Графіки
     path: charts
     icon: mdi:chart-line
     cards:
       # --- Кімната: порівняння датчиків та уставки (24 год) ---
-      - type: history-graph
-        title: Кімната і цільова температура (24 год)
-        hours_to_show: 24
-        entities:
+      - type: custom:apexcharts-card
+        header:
+          show: true
+          title: Кімната і цільова температура (24 год)
+          show_states: true
+          colorize_states: true
+        graph_span: 24h
+        update_interval: 1m
+        apex_config:
+          chart:
+            height: 260
+          stroke:
+            width: 2
+          legend:
+            position: bottom
+        series:
           - entity: sensor.kotel_temperatura_kimnaty
-            name: Активна кімната
+            name: Активна
+            color: "#ffb300"
+            curve: smooth
           - entity: sensor.kotel_efektyvna_tsil_eff
-            name: Ефективна ціль
+            name: Ціль (еф.)
+            color: "#26a69a"
+            curve: stepline
+            stroke_dash: 4
           - entity: sensor.kotel_room_temp_ha
             name: Zigbee (HA)
+            color: "#7e57c2"
+            curve: smooth
           - entity: sensor.kotel_temperatura_kimnaty_providnyi
-            name: Провідний DS18B20
+            name: DS18B20
+            color: "#90a4ae"
+            curve: smooth
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
       # --- Котел: вода, димохід, пальник і насос (24 год) ---
-      - type: history-graph
-        title: Котел — вода, димохід, пальник і насос (24 год)
-        hours_to_show: 24
-        entities:
+      - type: custom:apexcharts-card
+        header:
+          show: true
+          title: Котел — вода, димохід, пальник і насос (24 год)
+          show_states: true
+          colorize_states: true
+        graph_span: 24h
+        update_interval: 1m
+        apex_config:
+          chart:
+            height: 280
+          stroke:
+            width: 2
+          legend:
+            position: bottom
+        yaxis:
+          - id: water
+            min: 15
+            decimals: 0
+            apex_config:
+              title:
+                text: "°C"
+          - id: state
+            opposite: true
+            min: 0
+            max: 4
+            show: false
+        series:
           - entity: sensor.kotel_temperatura_vody_vykhid
-            name: Вода вихід (подача)
+            name: Подача
+            yaxis_id: water
+            color: "#ef5350"
+            curve: smooth
           - entity: sensor.kotel_temperatura_vody_vkhid
-            name: Вода вхід (обратка)
+            name: Обратка
+            yaxis_id: water
+            color: "#42a5f5"
+            curve: smooth
           - entity: sensor.kotel_temperatura_vidkhidnykh_haziv
-            name: Відхідні гази
+            name: Димохід
+            yaxis_id: water
+            color: "#fb8c00"
+            curve: smooth
           - entity: binary_sensor.kotel_palnyk
             name: Пальник
+            yaxis_id: state
+            type: area
+            curve: stepline
+            color: "#ff5722"
+            opacity: 0.25
+            transform: "return x === 'on' ? 1 : 0;"
+            show:
+              in_header: false
           - entity: switch.kotel_tsyrkuliatsiinyi_nasos
             name: Насос
+            yaxis_id: state
+            type: area
+            curve: stepline
+            color: "#2196f3"
+            opacity: 0.2
+            transform: "return x === 'on' ? 0.6 : 0;"
+            show:
+              in_header: false
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
-      # --- Клапан і вулична температура (24 год) ---
-      - type: history-graph
-        title: Робота клапана і погода (24 год)
-        hours_to_show: 24
-        entities:
+      # --- Клапан і вулична температура (24 год, 2 осі Y) ---
+      - type: custom:apexcharts-card
+        header:
+          show: true
+          title: Робота клапана і погода (24 год)
+          show_states: true
+          colorize_states: true
+        graph_span: 24h
+        update_interval: 1m
+        apex_config:
+          chart:
+            height: 240
+          stroke:
+            width: 2
+          legend:
+            position: bottom
+        yaxis:
+          - id: valve
+            min: 0
+            max: 7
+            decimals: 1
+            apex_config:
+              title:
+                text: "Шкала"
+          - id: outdoor
+            opposite: true
+            decimals: 1
+            apex_config:
+              title:
+                text: "Вулиця °C"
+        series:
           - entity: sensor.kotel_shkala_klapana
-            name: Шкала клапана (0–7)
+            name: Клапан (0–7)
+            yaxis_id: valve
+            color: "#66bb6a"
+            curve: stepline
+            type: area
+            opacity: 0.18
           - entity: sensor.kotel_outdoor_temp_ha
             name: Вулиця (HA)
+            yaxis_id: outdoor
+            color: "#29b6f6"
+            curve: smooth
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
-      # --- Відхилення та тренд (24 год) ---
-      - type: history-graph
-        title: Відхилення та тренд кімнати (24 год)
-        hours_to_show: 24
-        entities:
+      # --- Відхилення та тренд кімнати (24 год) ---
+      - type: custom:apexcharts-card
+        header:
+          show: true
+          title: Відхилення та тренд кімнати (24 год)
+          show_states: true
+          colorize_states: true
+        graph_span: 24h
+        update_interval: 1m
+        apex_config:
+          chart:
+            height: 220
+          stroke:
+            width: 2
+          legend:
+            position: bottom
+        series:
           - entity: sensor.kotel_vidkhylennia_vid_zadanoi
             name: Відхилення (dif)
+            color: "#ab47bc"
+            curve: smooth
           - entity: sensor.kotel_trend_temperatury_kimnaty
             name: Тренд за цикл
+            color: "#26c6da"
+            curve: smooth
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
-      # --- Довготривала статистика за 7 днів / 7-day statistics ---
+      # --- Довготривала статистика за 7 днів (statistics-graph + card-mod) ---
       - type: statistics-graph
         title: Динаміка за 7 днів
         days_to_show: 7
@@ -233,6 +546,11 @@ views:
             name: Вода вхід
           - entity: sensor.kotel_outdoor_temp_ha
             name: Вулиця
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
   # ===================================================================
   # ВКЛАДКА 3: НАЛАШТУВАННЯ / TAB 3: SETTINGS
@@ -248,8 +566,15 @@ views:
         entities:
           - entity: select.kotel_rezhym_rehuliuvannia
             name: Режим регулювання
-          - entity: number.kotel_zadana_temperatura_kimnaty
-            name: Задана температура (HA / Scheduler)
+          - type: custom:multiple-entity-row
+            entity: number.kotel_zadana_temperatura_kimnaty
+            name: Задана температура
+            icon: mdi:thermometer-chevron-up
+            state_header: ESP32
+            entities:
+              - entity: climate.kotel_termostat
+                attribute: temperature
+                name: Термостат
           - entity: number.kotel_minimum_klapana_avto
             name: Мін. позиція клапана (2 = 1.25)
           - entity: number.kotel_pauza_klapana_min
@@ -260,6 +585,11 @@ views:
             name: Поріг вимкнень насоса (за год)
           - entity: number.kotel_vyperedzhennia_inertsii_pd
             name: Випередження інерції PD (хв)
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
       # --- Циркуляційний насос / Circulation pump ---
       - type: entities
@@ -268,16 +598,26 @@ views:
         entities:
           - entity: select.kotel_rezhym_nasosa
             name: Режим насоса
+          - type: custom:multiple-entity-row
+            entity: switch.kotel_tsyrkuliatsiinyi_nasos
+            name: Стан насоса
+            icon: mdi:pump
+            state_header: Реле 2
+            toggle: true
+            entities:
+              - entity: binary_sensor.kotel_zasuvka_nasosa_latch
+                name: Засувка
           - entity: number.kotel_porih_uvimknennia_nasosa
             name: Поріг авто-увімкнення (засувка)
           - entity: number.kotel_histerezys_uvimk_nasosa_on
             name: Гістерезис увімкнення (°C нижче цілі)
           - entity: number.kotel_histerezys_vymk_nasosa_off
             name: Гістерезис вимкнення (°C вище цілі)
-          - entity: switch.kotel_tsyrkuliatsiinyi_nasos
-            name: Фактичний стан насоса
-          - entity: binary_sensor.kotel_zasuvka_nasosa_latch
-            name: Стан засувки (> порогу)
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
       # --- Погодозалежне випередження / Weather feed-forward ---
       - type: entities
@@ -288,10 +628,19 @@ views:
             name: Увімкнути випередження
           - entity: number.kotel_krok_vulychnoi_kompensatsii
             name: Крок компенсації (°C на ±0.25 поділки)
-          - entity: sensor.kotel_outdoor_temp_ha
-            name: Поточна вулична Т (HA)
-          - entity: sensor.kotel_baza_vulytsi_out
-            name: База вуличної Т (відлік)
+          - type: custom:multiple-entity-row
+            entity: sensor.kotel_outdoor_temp_ha
+            name: Вулична температура
+            icon: mdi:weather-partly-cloudy
+            state_header: Зараз
+            entities:
+              - entity: sensor.kotel_baza_vulytsi_out
+                name: База
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
       # --- Датчики температури кімнати / Room temperature sensors ---
       - type: entities
@@ -302,12 +651,21 @@ views:
             name: Обрана кімната (HA Package)
           - entity: select.kotel_dzherelo_temperatury_kimnaty
             name: Джерело для контролера
-          - entity: sensor.kotel_aktyvnyi_datchyk_kimnaty
-            name: Активний датчик зараз
-          - entity: sensor.kotel_room_temp_ha
-            name: Покази Zigbee (HA)
-          - entity: sensor.kotel_temperatura_kimnaty_providnyi
-            name: Покази провідного DS18B20
+          - type: custom:multiple-entity-row
+            entity: sensor.kotel_aktyvnyi_datchyk_kimnaty
+            name: Джерела кімнати
+            icon: mdi:thermometer-check
+            state_header: Активний
+            entities:
+              - entity: sensor.kotel_room_temp_ha
+                name: Zigbee
+              - entity: sensor.kotel_temperatura_kimnaty_providnyi
+                name: DS18B20
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
   # ===================================================================
   # ВКЛАДКА 4: ВІДЛАДКА / TAB 4: DIAGNOSTICS & DEBUG
@@ -321,74 +679,182 @@ views:
         title: Стан контролера ESP32
         show_header_toggle: false
         entities:
-          - entity: binary_sensor.kotel_status_esp32
-            name: Статус підключення
-          - entity: sensor.kotel_syhnal_wi_fi
-            name: Сигнал Wi-Fi (RSSI)
-          - entity: sensor.kotel_merezha_wi_fi
-            name: Мережа Wi-Fi (SSID)
-          - entity: sensor.kotel_ip_adresa_esp32
-            name: IP-адреса
-          - entity: sensor.kotel_chas_roboty_esp32
-            name: Час роботи (Uptime)
+          - type: custom:multiple-entity-row
+            entity: binary_sensor.kotel_status_esp32
+            name: ESP32 та Wi-Fi
+            icon: mdi:wifi
+            state_header: Статус
+            entities:
+              - entity: sensor.kotel_syhnal_wi_fi
+                name: RSSI
+              - entity: sensor.kotel_merezha_wi_fi
+                name: SSID
+          - type: custom:multiple-entity-row
+            entity: sensor.kotel_ip_adresa_esp32
+            name: Мережа та аптайм
+            icon: mdi:ip-network
+            state_header: IP
+            entities:
+              - entity: sensor.kotel_chas_roboty_esp32
+                name: Uptime
           - entity: sensor.kotel_versiia_esphome
             name: Версія ESPHome
           - entity: button.kotel_perezavantazhyty_esp32
             name: Перезавантажити ESP32 (скине у Ручний + поз. 1 [1.00]!)
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
       # --- Внутрішня телеметрія алгоритму / Internal algorithm telemetry ---
       - type: entities
         title: Внутрішні змінні алгоритму
         show_header_toggle: false
         entities:
+          - type: custom:multiple-entity-row
+            entity: sensor.kotel_efektyvna_tsil_eff
+            name: Контур регулювання
+            icon: mdi:target
+            state_header: Ціль
+            entities:
+              - entity: sensor.kotel_vidkhylennia_vid_zadanoi
+                name: dif
+              - entity: sensor.kotel_potreba_v_tepli_pd
+                name: PD
+          - type: custom:multiple-entity-row
+            entity: sensor.kotel_shvydkist_zminy_t
+            name: Насос у вікні (1 год)
+            icon: mdi:pump
+            state_header: dT/dt
+            entities:
+              - entity: sensor.kotel_robota_nasosa_duty
+                name: Duty
+              - entity: sensor.kotel_vymknen_nasosa_1h
+                name: Вимкн.
+          - type: custom:multiple-entity-row
+            entity: sensor.kotel_shkala_klapana
+            name: Привід клапана
+            icon: mdi:dial
+            state_header: Шкала
+            entities:
+              - entity: number.kotel_pozytsiia_klapana
+                name: Крок
+              - entity: sensor.kotel_povorotiv_klapana_24h
+                name: За 24 год
+          - type: custom:multiple-entity-row
+            entity: binary_sensor.kotel_zhyvlennia_servo_relay_1
+            name: Реле та засувка
+            icon: mdi:electric-switch
+            state_header: Реле 1
+            entities:
+              - entity: binary_sensor.kotel_zasuvka_nasosa_latch
+                name: Засувка
           - entity: sensor.kotel_aktyvnyi_datchyk_kimnaty
             name: Активний датчик кімнати
-          - entity: sensor.kotel_efektyvna_tsil_eff
-            name: Ціль (temp_zad)
-          - entity: sensor.kotel_potreba_v_tepli_pd
-            name: Потреба в теплі PD (%)
-          - entity: sensor.kotel_shvydkist_zminy_t
-            name: Швидкість зміни Т (°C/хв)
-          - entity: sensor.kotel_robota_nasosa_duty
-            name: Робота насоса у вікні (%)
-          - entity: sensor.kotel_vymknen_nasosa_1h
-            name: Вимкнень насоса у вікні (1 год)
-          - entity: sensor.kotel_povorotiv_klapana_24h
-            name: Поворотів клапана за добу (24 год)
-          - entity: sensor.kotel_vidkhylennia_vid_zadanoi
-            name: Відхилення (dif)
           - entity: sensor.kotel_baza_vulytsi_out
             name: База вуличної Т (temp_outdoor_base)
-          - entity: number.kotel_pozytsiia_klapana
-            name: Індекс серво (0–25)
-          - entity: sensor.kotel_shkala_klapana
-            name: Шкала ручки (0 / 1.00–7.00)
-          - entity: binary_sensor.kotel_zhyvlennia_servo_relay_1
-            name: Реле 1 — живлення серво (5 с)
-          - entity: binary_sensor.kotel_zasuvka_nasosa_latch
-            name: Засувка насоса (> порогу)
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
-      # --- Графік відладки приводу та котла (6 год) / 6h actuator debug graph ---
-      - type: history-graph
-        title: Відладка приводу, пальника і насоса (6 год)
-        hours_to_show: 6
-        entities:
-          - entity: binary_sensor.kotel_zhyvlennia_servo_relay_1
-            name: Реле 1 (Серво)
+      # --- Графік відладки приводу та котла (6 год, ApexCharts) ---
+      - type: custom:apexcharts-card
+        header:
+          show: true
+          title: Відладка приводу, пальника і насоса (6 год)
+          show_states: false
+        graph_span: 6h
+        update_interval: 30s
+        apex_config:
+          chart:
+            height: 240
+          stroke:
+            width: 2
+          legend:
+            position: bottom
+        yaxis:
+          - id: valve
+            min: 0
+            max: 7
+            decimals: 1
+          - id: relay
+            opposite: true
+            min: 0
+            max: 5
+            show: false
+        series:
           - entity: sensor.kotel_shkala_klapana
             name: Клапан
+            yaxis_id: valve
+            color: "#66bb6a"
+            curve: stepline
           - entity: binary_sensor.kotel_palnyk
             name: Пальник
-          - entity: binary_sensor.kotel_zasuvka_nasosa_latch
-            name: Засувка насоса
+            yaxis_id: relay
+            type: area
+            curve: stepline
+            color: "#ff5722"
+            opacity: 0.25
+            transform: "return x === 'on' ? 1 : 0;"
           - entity: switch.kotel_tsyrkuliatsiinyi_nasos
             name: Реле 2 (Насос)
+            yaxis_id: relay
+            type: area
+            curve: stepline
+            color: "#2196f3"
+            opacity: 0.2
+            transform: "return x === 'on' ? 2 : 1.1;"
+          - entity: binary_sensor.kotel_zasuvka_nasosa_latch
+            name: Засувка
+            yaxis_id: relay
+            type: area
+            curve: stepline
+            color: "#26a69a"
+            opacity: 0.18
+            transform: "return x === 'on' ? 3 : 2.1;"
+          - entity: binary_sensor.kotel_zhyvlennia_servo_relay_1
+            name: Реле 1 (Серво)
+            yaxis_id: relay
+            type: area
+            curve: stepline
+            color: "#ffb300"
+            opacity: 0.28
+            transform: "return x === 'on' ? 4 : 3.1;"
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
+
+      # --- Автосписок усіх сутностей котла (auto-entities) ---
+      - type: custom:auto-entities
+        card:
+          type: entities
+          title: Усі сутності котла (автосписок)
+          show_header_toggle: false
+          card_mod:
+            style: |
+              ha-card {
+                border-radius: 14px;
+              }
+        filter:
+          include:
+            - entity_id: "*kotel*"
+          exclude:
+            - state: unavailable
+        sort:
+          method: domain
+        show_empty: true
 
       # --- Журнал подій / Event logbook (24h) ---
       - type: logbook
         title: Журнал подій (24 год)
         hours_to_show: 24
         entities:
+          - climate.kotel_termostat
           - select.kotel_rezhym_rehuliuvannia
           - number.kotel_pozytsiia_klapana
           - binary_sensor.kotel_zhyvlennia_servo_relay_1
@@ -396,6 +862,11 @@ views:
           - switch.kotel_tsyrkuliatsiinyi_nasos
           - sensor.kotel_aktyvnyi_datchyk_kimnaty
           - binary_sensor.kotel_status_esp32
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }
 
       # --- Шпаргалка пінів та правил / Pinout & algorithm quick reference ---
       - type: markdown
@@ -413,3 +884,8 @@ views:
           - Мін. клапан в Авто: **крок 2 (`1.25` / 1722.2 мкс)**, крайня поз. **`6.75` (500 мкс / 270°)**.
           - Швидкий контур (насос): вимкнення при перегріві / PD-прогнозі, анти-дребізг 3 хв, аварійне увімкнення при воді ≥ 82 °C.
           - Повільний контур (клапан): -1 крок при частих вимкненнях насоса, +1 при безперервній роботі з недогрівом, пауза ≥ 45 хв і ліміт поворотів/добу.
+        card_mod:
+          style: |
+            ha-card {
+              border-radius: 14px;
+            }

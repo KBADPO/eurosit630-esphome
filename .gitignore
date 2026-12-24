@@ -1,5 +1,7 @@
-# Секрети — не комітити (містить ключі API та паролі)
+# Секрети та локальні копії конфігурації — не комітити
 ESPHome/secrets.yaml
+*.local.yaml
+*.lockal.yaml
 
 # Довідкова копія оригинального проєкту — клон публічного репозиторію
 # KBADPO/ESP32_Boiler_Control (оновлюється окремо через git pull)
@@ -23,6 +25,7 @@ tools/
 ESPHome/kotol_fixed.yaml
 ESPHome/PLAN_migration_ESPHome.md
 ESPHome/REVIEW_kotol.md
+ESPHome/how_make_generic_thermostat.txt
 
 # Системні файли Windows
 Thumbs.db
