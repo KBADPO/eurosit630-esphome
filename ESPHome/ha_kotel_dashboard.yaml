@@ -135,7 +135,7 @@ views:
           - entity: number.kotel_zadana_temperatura_kimnaty
             name: Задана температура кімнати
           - entity: number.kotel_pozytsiia_klapana
-            name: Позиція клапана (0–26)
+            name: Позиція клапана (0–25)
           - entity: input_select.kotel_room_sensor
             name: Кімнатний датчик (HA)
           - entity: select.kotel_dzherelo_temperatury_kimnaty
@@ -251,7 +251,7 @@ views:
           - entity: number.kotel_zadana_temperatura_kimnaty
             name: Задана температура (HA / Scheduler)
           - entity: number.kotel_minimum_klapana_avto
-            name: Мін. позиція клапана (3 = 1.25)
+            name: Мін. позиція клапана (2 = 1.25)
           - entity: number.kotel_pauza_klapana_min
             name: Пауза між поворотами (хв)
           - entity: number.kotel_maks_povorotiv_24h
@@ -334,7 +334,7 @@ views:
           - entity: sensor.kotel_versiia_esphome
             name: Версія ESPHome
           - entity: button.kotel_perezavantazhyty_esp32
-            name: Перезавантажити ESP32 (скине у Ручний + поз. 2 [1.00]!)
+            name: Перезавантажити ESP32 (скине у Ручний + поз. 1 [1.00]!)
 
       # --- Внутрішня телеметрія алгоритму / Internal algorithm telemetry ---
       - type: entities
@@ -360,9 +360,9 @@ views:
           - entity: sensor.kotel_baza_vulytsi_out
             name: База вуличної Т (temp_outdoor_base)
           - entity: number.kotel_pozytsiia_klapana
-            name: Індекс серво (0–26)
+            name: Індекс серво (0–25)
           - entity: sensor.kotel_shkala_klapana
-            name: Шкала ручки (0 / 0.75 / 1.00–7.00)
+            name: Шкала ручки (0 / 1.00–7.00)
           - entity: binary_sensor.kotel_zhyvlennia_servo_relay_1
             name: Реле 1 — живлення серво (5 с)
           - entity: binary_sensor.kotel_zasuvka_nasosa_latch
@@ -407,9 +407,9 @@ views:
           - Серво PWM: `GPIO18` | Реле 1 (+V серво): `GPIO25` | Реле 2 (насос): `GPIO26`
           - Енкодер EC11: `GPIO32` (CLK), `GPIO33` (DT), `GPIO27` (SW)
 
-          **Старт після ребута:** режим **Ручний**, клапан **2 (`1.00`)**, насос **Авто (>35 °C)**.
+          **Старт після ребута:** режим **Ручний**, клапан **1 (`1.00` / 1777.8 мкс)**, насос **Авто (>35 °C)**.
 
           **Адаптивна логіка (v5):**
-          - Мін. клапан в Авто: **крок 3 (`1.25`)**.
+          - Мін. клапан в Авто: **крок 2 (`1.25` / 1722.2 мкс)**, крайня поз. **`6.75` (500 мкс / 270°)**.
           - Швидкий контур (насос): вимкнення при перегріві / PD-прогнозі, анти-дребізг 3 хв, аварійне увімкнення при воді ≥ 82 °C.
           - Повільний контур (клапан): -1 крок при частих вимкненнях насоса, +1 при безперервній роботі з недогрівом, пауза ≥ 45 хв і ліміт поворотів/добу.

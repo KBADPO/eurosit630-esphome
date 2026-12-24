@@ -162,8 +162,8 @@ binary_sensor:
       return id(pump_latched);
 
 button:
-  # Програмне перезавантаження ESP32 (поверне клапан у 2 [1.00] та Ручний режим!)
-  # Software ESP32 reboot (resets valve to 2 [1.00] and Manual mode on boot!)
+  # Програмне перезавантаження ESP32 (поверне клапан у 1 [1.00 / 1777.8 мкс] та Ручний режим!)
+  # Software ESP32 reboot (resets valve to 1 [1.00 / 1777.8 us] and Manual mode on boot!)
   - platform: restart
     name: "Перезавантажити ESP32"
     entity_category: diagnostic

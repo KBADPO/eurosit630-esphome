@@ -1,17 +1,17 @@
 # =====================================================================
 # Пакет сервоприводу: LEDC PWM (GPIO18), Реле 1 High-Side +V (GPIO25),
-# таблиця імпульсів 0..26 (ESPHome/servo_table.csv), неблокуючий рух.
+# таблиця імпульсів 0..25 (ESPHome/servo_table.csv), неблокуючий рух.
 # Servo package: LEDC PWM (GPIO18), Relay 1 High-Side +V (GPIO25),
-# pulse table 0..26 (ESPHome/servo_table.csv), non-blocking actuation.
+# pulse table 0..25 (ESPHome/servo_table.csv), non-blocking actuation.
 # =====================================================================
 
 globals:
-  - id: last_sent_position        # -1 на старті -> примусовий поворот у 2 / -1 on boot -> force move to 2
+  - id: last_sent_position        # -1 на старті -> примусовий поворот у 1 / -1 on boot -> force move to 1
     type: int
     initial_value: '-1'
   - id: target_level              # Рівень серво (-1..1) / Servo level (-1..1)
     type: float
-    initial_value: '0.3333'
+    initial_value: '0.2778'
   - id: move_pending              # Прапорець повороту / Pending move flag
     type: bool
     initial_value: 'false'
@@ -19,18 +19,20 @@ globals:
     type: bool
     initial_value: 'false'
 
-# Позиція клапана 0..26 (0 = запальник, 1 = зміщення 0.75, 2..26 = 1.00..7.00 по 0.25).
-# При подачі живлення завжди виставляється 2 (поділка 1.00, restore_value: false).
-# Valve position 0..26 (0 = pilot, 1 = offset 0.75, 2..26 = 1.00..7.00 in 0.25 steps).
-# Always resets to 2 (dial 1.00) on power-up (restore_value: false).
+# Позиція клапана 0..25 (0 = запальник, 1..25 = шкала 1.00..7.00 по 0.25).
+# При подачі живлення завжди виставляється 1 (1777.8 мкс, 97.5°, restore_value: false).
+# Крайня фізична точка сервопривода — 6.75 / 270° / 500.0 мкс (позиція 24; 25 обмежено на 500.0 мкс).
+# Valve position 0..25 (0 = pilot, 1..25 = scale 1.00..7.00 in 0.25 steps).
+# Always resets to 1 (1777.8 us, 97.5 deg) on power-up (restore_value: false).
+# Physical servo endstop is 6.75 / 270 deg / 500.0 us (index 24; 25 clamped to 500.0 us).
 number:
   - platform: template
     name: "Позиція клапана"
     id: valve_position
     min_value: 0
-    max_value: 26
+    max_value: 25
     step: 1
-    initial_value: 2
+    initial_value: 1
     mode: box
     optimistic: true
     restore_value: false
@@ -91,31 +93,28 @@ interval:
           if (std::isnan(st)) return;
           int pos = (int) lroundf(st);
           if (pos < 0) pos = 0;
-          if (pos > 26) pos = 26;
+          if (pos > 25) pos = 25;
           if (pos == id(last_sent_position)) return;
           id(last_sent_position) = pos;
 
-          // Таблиця імпульсів (ESPHome/servo_table.csv, 27 позицій 0..26):
-          //   0 = запальник (-90° від 1) -> 2500.0 мкс (0.0°)
-          //   1 = зміщення 0.75 (-7.5° від 1) -> 1888.9 мкс (82.5°)
-          //   2..26 = поділки 1.00..7.00 (хід 180°, крок 0.25 = 7.5° = 55.56 мкс)
-          //   2 (старт) = 1.00 (1833.3 мкс, 90.0°), 3 (мін. авто) = 1.25 (1777.8 мкс)
-          //   26 = 7.00 = 500.0 мкс (270.0°, без запасу)
-          // Pulse table (ESPHome/servo_table.csv, 27 positions 0..26):
-          //   0 = pilot (-90 deg from 1) -> 2500.0 us (0.0 deg)
-          //   1 = offset 0.75 (-7.5 deg from 1) -> 1888.9 us (82.5 deg)
-          //   2..26 = dial 1.00..7.00 (180 deg span, 0.25 step = 7.5 deg = 55.56 us)
-          //   2 (boot) = 1.00 (1833.3 us, 90.0 deg), 3 (auto min) = 1.25 (1777.8 us)
-          //   26 = 7.00 = 500.0 us (270.0 deg, no extra margin)
-          static const float us_table[27] = {
+          // Таблиця імпульсів (ESPHome/servo_table.csv, 26 позицій 0..25):
+          //   0 = запальник -> 2500.0 мкс (0.0°)
+          //   1 (старт) = 1.00 -> 1777.8 мкс (97.5°)
+          //   2 (мін. авто) = 1.25 -> 1722.2 мкс (105.0°)
+          //   24 = 6.75 -> 500.0 мкс (270.0°), 25 = 7.00 -> обмежено на 500.0 мкс (270.0°)
+          // Pulse table (ESPHome/servo_table.csv, 26 positions 0..25):
+          //   0 = pilot -> 2500.0 us (0.0 deg)
+          //   1 (boot) = 1.00 -> 1777.8 us (97.5 deg)
+          //   2 (auto min) = 1.25 -> 1722.2 us (105.0 deg)
+          //   24 = 6.75 -> 500.0 us (270.0 deg), 25 = 7.00 -> clamped to 500.0 us (270.0 deg)
+          static const float us_table[26] = {
             2500.0f,
-            1888.9f,
-            1833.3f, 1777.8f, 1722.2f, 1666.7f,
-            1611.1f, 1555.6f, 1500.0f, 1444.4f,
-            1388.9f, 1333.3f, 1277.8f, 1222.2f,
-            1166.7f, 1111.1f, 1055.6f, 1000.0f,
-             944.4f,  888.9f,  833.3f,  777.8f,
-             722.2f,  666.7f,  611.1f,  555.6f,
+            1777.8f, 1722.2f, 1666.7f, 1611.1f,
+            1555.6f, 1500.0f, 1444.4f, 1388.9f,
+            1333.3f, 1277.8f, 1222.2f, 1166.7f,
+            1111.1f, 1055.6f, 1000.0f,  944.4f,
+             888.9f,  833.3f,  777.8f,  722.2f,
+             666.7f,  611.1f,  555.6f,  500.0f,
              500.0f
           };
           float us = us_table[pos];

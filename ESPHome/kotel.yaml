@@ -9,7 +9,7 @@
 #
 # Модульна структура / Modular ESPHome packages:
 #   - packages/sensors.yaml    : 1-Wire DS18B20, HA Zigbee/outdoor, пальник / sensors & burner
-#   - packages/servo.yaml      : LEDC PWM, серво 0..26, Реле 1 (+V) / servo & Relay 1
+#   - packages/servo.yaml      : LEDC PWM, серво 0..25, Реле 1 (+V) / servo & Relay 1
 #   - packages/pump.yaml       : Реле 2, засувка >35 °C + цикл по Т / pump & Relay 2
 #   - packages/control.yaml    : адаптивне регулювання (Ручний/Авто), PD, ПЗА / adaptive control & weather comp
 #   - packages/display_ui.yaml  : OLED 0.96" I2C + енкодер EC11 / OLED display & encoder menu
@@ -44,12 +44,12 @@ esphome:
     priority: 700.0               # Після відновлення сутностей (800), до interval (600) / After restore, before intervals
     then:
       - lambda: |-
-          // При подачі живлення: режим Ручний, клапан у 2 (1.00), насос Авто (по температурі).
-          // On power-up: Manual mode, valve to 2 (1.00), pump Auto (temperature-triggered).
-          // last_sent_position = -1 змушує servo.yaml фізично перевести серво у позицію 2.
-          // last_sent_position = -1 forces servo.yaml to physically move the servo to position 2.
+          // При подачі живлення: режим Ручний, клапан у 1 (1.00 / 1777.8 мкс), насос Авто (по температурі).
+          // On power-up: Manual mode, valve to 1 (1.00 / 1777.8 us), pump Auto (temperature-triggered).
+          // last_sent_position = -1 змушує servo.yaml фізично перевести серво у позицію 1.
+          // last_sent_position = -1 forces servo.yaml to physically move the servo to position 1.
           id(last_sent_position) = -1;
-          id(valve_position_target) = 2;
+          id(valve_position_target) = 1;
           id(pump_latched) = false;
           id(ui_idle_sec) = 0;
 

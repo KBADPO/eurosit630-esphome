@@ -22,7 +22,7 @@ globals:
     initial_value: '-1'
   - id: valve_position_target     # Цільова позиція клапана (через number.set) / Target valve index (via number.set)
     type: int
-    initial_value: '2'
+    initial_value: '1'
   - id: valve_position_dirty      # Прапорець застосування позиції / Dirty flag to call number.set
     type: bool
     initial_value: 'false'
@@ -71,16 +71,16 @@ number:
     optimistic: true
     restore_value: true
 
-  # Мінімальна позиція клапана в Авто (за замовчуванням 3 = поділка 1.25).
-  # Minimum auto valve position (default 3 = dial 1.25).
+  # Мінімальна позиція клапана в Авто (за замовчуванням 2 = поділка 1.25, 1722.2 мкс).
+  # Minimum auto valve position (default 2 = dial 1.25, 1722.2 us).
   - platform: template
     name: "Мінімум клапана (авто)"
     id: valve_auto_min
     icon: mdi:dial
-    min_value: 2
+    min_value: 1
     max_value: 10
     step: 1
-    initial_value: 3
+    initial_value: 2
     mode: box
     optimistic: true
     restore_value: true
@@ -356,9 +356,9 @@ interval:
           if (std::isnan(room) || std::isnan(zad)) return;
 
           int cur_pos = (int) lroundf(id(valve_position).state);
-          if (std::isnan(id(valve_position).state)) cur_pos = 2;
+          if (std::isnan(id(valve_position).state)) cur_pos = 1;
           int auto_min = (int) lroundf(id(valve_auto_min).state);
-          if (auto_min < 2) auto_min = 2;
+          if (auto_min < 1) auto_min = 1;
           if (auto_min > 10) auto_min = 10;
           int cooldown_sec_req = (int) lroundf(id(valve_cooldown_min).state) * 60;
           if (cooldown_sec_req < 900) cooldown_sec_req = 900;
@@ -421,13 +421,13 @@ interval:
             }
           }
 
-          // Застосовуємо крок лише в межах [auto_min..26] і добового ліміту поворотів
-          // Apply step strictly within [auto_min..26] and daily move budget
+          // Застосовуємо крок лише в межах [auto_min..24] і добового ліміту поворотів
+          // Apply step strictly within [auto_min..24] and daily move budget
           if (step != 0 && id(valve_moves_today) < max_moves
               && (is_boost || id(valve_cooldown_sec) >= cooldown_sec_req)) {
             int pos = cur_pos + step;
-            if (pos > 26) pos = 26;           // Макс. 7.00 (500 мкс) / Max 7.00 (500 us)
-            if (pos < auto_min) pos = auto_min;  // Мін. авто 1.25 (крок 3) / Auto min 1.25 (step 3)
+            if (pos > 24) pos = 24;              // Крайня позиція 6.75 (500 мкс / 270°) / Max 6.75 (500 us / 270 deg)
+            if (pos < auto_min) pos = auto_min;  // Мін. авто 1.25 (крок 2, 1722.2 мкс) / Auto min 1.25 (step 2)
             if (pos != cur_pos) {
               id(valve_position_target) = pos;
               id(valve_position_dirty) = true;

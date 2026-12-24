@@ -195,11 +195,11 @@ sensor:
       if (std::isnan(st)) return NAN;
       int pos = (int) lroundf(st);
       if (pos < 0) pos = 0;
-      if (pos > 26) pos = 26;
-      // 0 = запальник (0.00), 1 = 0.75, 2..26 = поділки 1.00..7.00
-      // 0 = pilot (0.00), 1 = 0.75, 2..26 = dial 1.00..7.00
+      if (pos > 25) pos = 25;
+      // 0 = запальник (0.00), 1..25 = шкала 1.00..7.00
+      // 0 = pilot (0.00), 1..25 = scale 1.00..7.00
       if (pos == 0) return 0.0f;
-      return pos / 4.0f + 0.50f;
+      return pos / 4.0f + 0.75f;
 
 # Текстовий індикатор активного джерела кімнати / Active room source indicator
 text_sensor:

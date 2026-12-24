@@ -59,9 +59,9 @@ globals:
   - id: edit_temp_zad             # Буфер редагування цільової Т / Edit buffer for target temp
     type: float
     initial_value: '24.0'
-  - id: edit_valve_pos            # Буфер редагування позиції клапана (0..26) / Edit buffer for valve
+  - id: edit_valve_pos            # Буфер редагування позиції клапана (0..25) / Edit buffer for valve
     type: int
-    initial_value: '2'
+    initial_value: '1'
   - id: edit_menu_int             # Буфер редагування цілого пункту меню / Edit buffer for menu item
     type: int
     initial_value: '0'
@@ -163,11 +163,11 @@ display:
       float zad_eff = id(temp_zad).state;
       int pos = (int) lroundf(id(valve_position).state);
       if (pos < 0) pos = 0;
-      if (pos > 26) pos = 26;
+      if (pos > 25) pos = 25;
 
       auto fmt_valve = [](int p, char *buf, size_t n) {
         if (p <= 0) snprintf(buf, n, "Зап");
-        else snprintf(buf, n, "%.2f", p / 4.0f + 0.50f);
+        else snprintf(buf, n, "%.2f", p / 4.0f + 0.75f);
       };
 
       // --- Статус-бар (y = 0..15) / Top status bar (y = 0..15) ---
@@ -212,7 +212,7 @@ display:
           if (id(edit_valve_pos) == 0) {
             it.print(28, 30, id(font_lg), "0 ЗАП");
           } else {
-            it.printf(34, 30, id(font_lg), "%.2f", id(edit_valve_pos) / 4.0f + 0.50f);
+            it.printf(34, 30, id(font_lg), "%.2f", id(edit_valve_pos) / 4.0f + 0.75f);
           }
         }
         it.print(0, 53, id(font_sm), "Клік: ОК   Довго: СКАС");
@@ -253,7 +253,7 @@ display:
           } else if (idx == 3) {
             label = "Мін. кл.";
             int vm = (v_show >= 0) ? v_show : (int) lroundf(id(valve_auto_min).state);
-            snprintf(val_buf, sizeof(val_buf), "%.2f", vm / 4.0f + 0.50f);
+            snprintf(val_buf, sizeof(val_buf), "%.2f", vm / 4.0f + 0.75f);
           } else if (idx == 4) {
             label = "Пауза кл.";
             int cd = (v_show >= 0) ? v_show : (int) lroundf(id(valve_cooldown_min).state);
@@ -437,7 +437,7 @@ script:
           } else if (id(ui_state) == 2) {
             int v = id(edit_valve_pos) + dir;
             if (v < 0) v = 0;
-            if (v > 26) v = 26;
+            if (v > 25) v = 25;
             id(edit_valve_pos) = v;
           } else if (id(ui_state) == 3) {
             if (!id(menu_editing)) {
@@ -452,7 +452,7 @@ script:
               if (idx == 0) { if (v < 0) v = 1; if (v > 1) v = 0; }
               else if (idx == 1) { if (v < 0) v = 2; if (v > 2) v = 0; }
               else if (idx == 2) { if (v < 20) v = 20; if (v > 60) v = 60; }
-              else if (idx == 3) { if (v < 2) v = 2; if (v > 10) v = 10; }
+              else if (idx == 3) { if (v < 1) v = 1; if (v > 10) v = 10; }
               else if (idx == 4) { if (v < 15) v = 15; if (v > 180) v = 180; }
               else if (idx == 5) { if (v < 0) v = 1; if (v > 1) v = 0; }
               id(edit_menu_int) = v;
@@ -475,9 +475,9 @@ script:
             int mode = (int) id(mode_select).active_index().value_or(0);
             if (mode == 0) {
               float st = id(valve_position).state;
-              int p = std::isnan(st) ? 2 : (int) lroundf(st);
+              int p = std::isnan(st) ? 1 : (int) lroundf(st);
               if (p < 0) p = 0;
-              if (p > 26) p = 26;
+              if (p > 25) p = 25;
               id(edit_valve_pos) = p;
               id(ui_state) = 2;
             } else {
